@@ -25,8 +25,9 @@ use std::sync::Arc;
 const TEST_SEED: [u8; 32] = [7; 32];
 const TEST_PUBLIC_KEY: &str = "ea4a6c63e29c520abef5507b132ec5f9954776aebebe7b92421eea691446d22c";
 
-/// A private base: Cargo's target temporary directory lies under the checkout, whose parents
-/// are private to the developer, unlike a shared system temporary directory.
+/// A private base: Cargo's target temporary directory, unlike a shared system temporary
+/// directory. It lies under the target directory, whose parents must pass the storage policy:
+/// a developer's checkout does, while CI sets `CARGO_TARGET_DIR` to a provisioned private base.
 fn base() -> tempfile::TempDir {
     tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap()
 }

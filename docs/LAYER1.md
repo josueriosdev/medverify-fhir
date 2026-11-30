@@ -146,7 +146,7 @@ mkdir C:\path\to\audit
 icacls C:\path\to\audit /inheritance:r /grant:r "*<daemon account SID>:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
 ```
 
-`whoami /user` shows the account SID. Pick a location whose parents other accounts cannot modify. Some machines give other local accounts access to `%TEMP%` or `%LOCALAPPDATA%`, which the daemon then refuses. The boundary tests therefore keep their audit directories under the checkout's ignored `.cache` on Windows.
+`whoami /user` shows the account SID. Pick a location whose parents other accounts cannot modify. Some machines give other local accounts access to `%TEMP%` or `%LOCALAPPDATA%`, which the daemon then refuses. The boundary tests therefore keep their audit directories under the checkout's ignored `.cache` on Windows, and the Rust storage tests under Cargo's target directory. Where the checkout's own parents fail the policy, as on a hosted CI runner, point both at a provisioned private base: `CARGO_TARGET_DIR` for the Rust tests and `MEDVERIFY_DAEMON_TEST_DIR` for the boundary tests. A parent refused for its owner, its permissions or being a link is named in the error, with the owner or grantee that failed.
 
 ## Evaluation catalogs
 

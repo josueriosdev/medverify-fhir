@@ -65,12 +65,15 @@ LINUX = sys.platform.startswith("linux")
 def workdir(tmp_path: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
     """A directory the daemon accepts for its audit root. On Windows the system temporary
     directory can be shared with other local accounts, which the storage policy refuses, so test
-    directories live in the checkout's ignored `.cache`, whose parents are private."""
+    directories live in the checkout's ignored `.cache`, whose parents are private on a developer
+    machine. Where the checkout's parents fail the policy (a hosted CI runner),
+    `MEDVERIFY_DAEMON_TEST_DIR` names a provisioned private base instead."""
     if os.name != "nt":
         yield tmp_path
         return
     name = re.sub(r"[^A-Za-z0-9]+", "-", request.node.name)[:48]
-    directory = ROOT / ".cache" / "daemon-tests" / f"{name}-{secrets.token_hex(4)}"
+    base = Path(os.environ.get("MEDVERIFY_DAEMON_TEST_DIR") or ROOT / ".cache" / "daemon-tests")
+    directory = base / f"{name}-{secrets.token_hex(4)}"
     directory.mkdir(parents=True)
     yield directory
     shutil.rmtree(directory, ignore_errors=True)
@@ -149,6 +152,9 @@ class Running:
         assert self.process.stdin is not None and self.process.stdout is not None
         self.process.stdin.write(keys.seed + "\n")
         self.process.stdin.close()
+        # communicate() on POSIX flushes a stdin it still holds, and a closed one raises.
+        self.process.stdin = None
+        self.stopped = False
         first = self.process.stdout.readline()
         second = self.process.stdout.readline()
         if not second.startswith("medverify-daemon listening on "):
@@ -162,8 +168,18 @@ class Running:
         return Client(tcp=self.address.removeprefix("tcp:"), token=token)
 
     def stop(self) -> str:
+        """Stop once; a later call (a test's own stop, then the fixture's) returns the output."""
+        if self.stopped:
+            return self.output
+        self.stopped = True
         self.process.terminate()
-        stdout, stderr = self.process.communicate(timeout=30)
+        try:
+            stdout, stderr = self.process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            # Never leave a daemon behind: on Windows it keeps the binary and workdir locked.
+            self.process.kill()
+            self.process.communicate()
+            raise
         self.output += stdout + stderr
         return self.output
 

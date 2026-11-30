@@ -143,7 +143,10 @@ fn check_acl(sd: &SecurityDescriptor, role: Role, trusted: &Trusted) -> io::Resu
         .ok_or(refused("the audit storage owner could not be established"))?;
     if !trusted.owner(owner) {
         return Err(match role {
-            Role::Parent => refused("a parent of the audit directory has an untrusted owner"),
+            Role::Parent => io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("a parent of the audit directory has an untrusted owner ({owner})"),
+            ),
             _ => refused("the audit storage owner is not this account, SYSTEM or Administrators"),
         });
     }
@@ -186,8 +189,11 @@ fn check_acl(sd: &SecurityDescriptor, role: Role, trusted: &Trusted) -> io::Resu
             }
             Role::Parent => {
                 if !flags.contains(AceFlags::InheritOnly) && mask & REDIRECTING != 0 {
-                    return Err(refused(
-                        "a parent of the audit directory can be deleted, renamed or re-permissioned by another identity",
+                    return Err(io::Error::new(
+                        io::ErrorKind::PermissionDenied,
+                        format!(
+                            "a parent of the audit directory can be deleted, renamed or re-permissioned by another identity ({sid})"
+                        ),
                     ));
                 }
             }
@@ -281,11 +287,18 @@ fn check_parents(path: &Path, trusted: &Trusted) -> io::Result<()> {
         };
         let attributes = file.metadata()?.file_attributes();
         if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(refused(
-                "a parent of the audit directory is a link or junction",
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "a parent of the audit directory is a link or junction: {}",
+                    parent.display()
+                ),
             ));
         }
-        check_descriptor(&*descriptor(&file)?, Role::Parent, trusted)?;
+        // Operator-facing only: the policy runs at startup, before anything is served.
+        check_descriptor(&*descriptor(&file)?, Role::Parent, trusted).map_err(|error| {
+            io::Error::new(error.kind(), format!("{error}: {}", parent.display()))
+        })?;
     }
     Ok(())
 }

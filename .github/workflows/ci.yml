@@ -206,13 +206,42 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      # The runner's workspace has a parent whose owner the audit-storage policy does not trust,
+      # so audit roots in tests live under a provisioned private base instead (docs/LAYER1.md).
+      CARGO_TARGET_DIR: C:\mv-ci\target
+      MEDVERIFY_DAEMON_TEST_DIR: C:\mv-ci\daemon-tests
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Private base for audit-storage tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          "runner account: $sid"
+          New-Item -ItemType Directory -Force C:\mv-ci | Out-Null
+          icacls C:\mv-ci /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Owners of the provisioned base, the workspace and their parents, for diagnosing
+          # refusals. Diagnostics only: a failure here never fails the step.
+          foreach ($start in @('C:\mv-ci', $env:GITHUB_WORKSPACE)) {
+            try {
+              $item = Get-Item -LiteralPath $start
+              while ($item) {
+                $acl = Get-Acl -LiteralPath $item.FullName
+                "{0}`n  owner: {1}`n  sddl: {2}" -f $item.FullName, $acl.Owner, $acl.Sddl
+                $item = $item.Parent
+              }
+            } catch { "could not read the permissions above ${start}: $_" }
+          }
       - name: Toolchain
         run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The target directory is C:\mv-ci\target, outside the workspace; cache ~/.cargo only.
+          cache-targets: false
       - name: Clippy on the Windows build of the daemon
         run: cargo clippy --locked -p medverify-daemon --all-targets -- -D warnings
       - name: Daemon tests, including Windows audit storage
