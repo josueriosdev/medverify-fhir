@@ -166,6 +166,7 @@ fn throughput(c: &mut Criterion) {
         diagnoses: &[],
         same_claim_codes: &[],
         individual_npi: None,
+        claim_npis: None,
         exemption: None,
     };
     let request = serde_json::from_str(include_str!("../tests/fixtures/pas/request.json")).unwrap();

@@ -3,6 +3,7 @@
 mod policy;
 pub use policy::*;
 
+use crate::icd10::{self, CodeError, Icd10Set};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -40,6 +41,9 @@ pub enum Error {
     /// A code needs a value set whose members are not published with PAS. Code membership
     /// cannot be confirmed without the operator's licensed terminology, so no verdict is given.
     TerminologyUnavailable(&'static str),
+    /// Evaluation mode only: a coding is missing from, malformed for, or not a member of the code
+    /// system release the evaluation loaded.
+    Terminology(&'static str),
 }
 
 impl fmt::Display for Error {
@@ -49,6 +53,28 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+/// Evaluation-mode settings. Every applicable profile check then needs a declared PAS 2.2.1
+/// canonical, and every submitted Claim needs coded products, categories and diagnoses, each
+/// diagnosis with an ICD-10-CM coding from the loaded release. The ordinary validators keep the
+/// open behavior.
+#[derive(Clone, Copy)]
+pub struct EvalContext<'a> {
+    pub icd10cm: &'a Icd10Set,
+}
+
+#[derive(Clone, Copy, Default)]
+struct Mode<'a> {
+    eval: Option<EvalContext<'a>>,
+}
+
+impl Mode<'_> {
+    const ORDINARY: Mode<'static> = Mode { eval: None };
+
+    fn strict(self) -> bool {
+        self.eval.is_some()
+    }
+}
 
 fn required_text(value: &Value) -> Option<&str> {
     value.as_str().filter(|value| !value.trim().is_empty())
@@ -223,8 +249,13 @@ fn extension<'a>(value: &'a Value, base: &str, name: &str) -> Result<Option<&'a 
     Ok(entry)
 }
 
-fn profile(value: &Value, kind: &'static str, name: &'static str) -> Result<(), Error> {
-    profile_among(value, kind, name, &[name])
+fn profile(
+    value: &Value,
+    kind: &'static str,
+    name: &'static str,
+    mode: Mode<'_>,
+) -> Result<(), Error> {
+    profile_among(value, kind, name, &[name], mode)
 }
 
 /// Like `profile`, for roles whose published target profiles are interchangeable for the resource,
@@ -234,11 +265,17 @@ fn profile_among(
     kind: &'static str,
     name: &'static str,
     accepted: &[&str],
+    mode: Mode<'_>,
 ) -> Result<(), Error> {
     if value["resourceType"] != kind || value.get("meta").is_some_and(|meta| !meta.is_object()) {
         return Err(Error::Profile(name));
     }
-    if let Some(profiles) = value["meta"].get("profile") {
+    let declared = value["meta"].get("profile");
+    // In evaluation mode an omitted declaration, or one naming only other profiles, fails.
+    if mode.strict() && declared.is_none() {
+        return Err(Error::Profile(name));
+    }
+    if let Some(profiles) = declared {
         let mut any_pas = false;
         let mut matched = false;
         for url in required_list(profiles, "meta.profile")? {
@@ -250,7 +287,7 @@ fn profile_among(
                 }
             }
         }
-        if any_pas && !matched {
+        if (any_pas || mode.strict()) && !matched {
             return Err(Error::Profile(name));
         }
     }
@@ -302,8 +339,8 @@ struct Bundle<'a> {
 }
 
 impl<'a> Bundle<'a> {
-    fn collection(value: &'a Value, name: &'static str) -> Result<Self, Error> {
-        profile(value, "Bundle", name)?;
+    fn collection(value: &'a Value, name: &'static str, mode: Mode<'_>) -> Result<Self, Error> {
+        profile(value, "Bundle", name, mode)?;
         // FHIR R4 bdl-1: total is only allowed for searchset and history Bundles.
         if value["type"] != "collection"
             || value.get("total").is_some()
@@ -485,8 +522,8 @@ fn rest_identity(url: &str) -> Option<(&str, &str, &str)> {
 /// value, name 1..*, gender 1..1. ClaimResponse.patient has the same profile-beneficiary target.
 const PATIENT_PROFILES: [&str; 2] = ["profile-beneficiary", "profile-subscriber"];
 
-fn patient(value: &Value, role: &'static str) -> Result<(), Error> {
-    profile_among(value, "Patient", role, &PATIENT_PROFILES)?;
+fn patient(value: &Value, role: &'static str, mode: Mode<'_>) -> Result<(), Error> {
+    profile_among(value, "Patient", role, &PATIENT_PROFILES, mode)?;
     if !list(&value["identifier"])
         .iter()
         .any(|value| identifier(value).is_some())
@@ -501,8 +538,8 @@ fn patient(value: &Value, role: &'static str) -> Result<(), Error> {
     Ok(())
 }
 
-fn organization(value: &Value, name: &'static str) -> Result<(), Error> {
-    profile(value, "Organization", name)?;
+fn organization(value: &Value, name: &'static str, mode: Mode<'_>) -> Result<(), Error> {
+    profile(value, "Organization", name, mode)?;
     if value["active"].as_bool().is_none() || required_text(&value["name"]).is_none() {
         return Err(Error::Profile(name));
     }
@@ -655,13 +692,7 @@ impl RequestItem<'_> {
     ) -> Option<ServiceKind> {
         let mut medical = false;
         for (system, code) in codings(self.product_or_service) {
-            let kind = match system {
-                "http://hl7.org/fhir/sid/ndc" | "http://www.nlm.nih.gov/research/umls/rxnorm" => {
-                    Some(ServiceKind::Drug)
-                }
-                _ => classify(system, code),
-            };
-            match kind {
+            match coding_kind(system, code, &classify) {
                 Some(ServiceKind::Drug) => return Some(ServiceKind::Drug),
                 Some(ServiceKind::Medical) => medical = true,
                 None => {}
@@ -669,6 +700,53 @@ impl RequestItem<'_> {
         }
         medical.then_some(ServiceKind::Medical)
     }
+
+    /// Evaluation mode: the kinds recognized across every coding of the item. Unlike
+    /// [`RequestItem::service_kind`], a drug coding does not settle the item while another coding
+    /// classifies it as medical; contradictory recognized codings are a conflict. Codings that
+    /// nothing recognizes are ignored, as in the ordinary classification.
+    pub fn service_classification(
+        &self,
+        classify: impl Fn(&str, &str) -> Option<ServiceKind>,
+    ) -> ServiceClassification {
+        let mut found = None;
+        for (system, code) in codings(self.product_or_service) {
+            if let Some(kind) = coding_kind(system, code, &classify) {
+                if found.replace(kind).is_some_and(|earlier| earlier != kind) {
+                    return ServiceClassification::Conflict;
+                }
+            }
+        }
+        found.map_or(
+            ServiceClassification::Unrecognized,
+            ServiceClassification::Kind,
+        )
+    }
+}
+
+/// NDC and RxNorm codings are drugs; any other system is the caller's classification.
+fn coding_kind(
+    system: &str,
+    code: &str,
+    classify: &impl Fn(&str, &str) -> Option<ServiceKind>,
+) -> Option<ServiceKind> {
+    match system {
+        "http://hl7.org/fhir/sid/ndc" | "http://www.nlm.nih.gov/research/umls/rxnorm" => {
+            Some(ServiceKind::Drug)
+        }
+        _ => classify(system, code),
+    }
+}
+
+/// How all of an item's codings classify it, from [`RequestItem::service_classification`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ServiceClassification {
+    /// Every recognized coding names this kind.
+    Kind(ServiceKind),
+    /// No coding is recognized.
+    Unrecognized,
+    /// Recognized codings name both kinds.
+    Conflict,
 }
 
 pub struct Request<'a> {
@@ -679,6 +757,10 @@ pub struct Request<'a> {
     items: BTreeMap<u32, Cow<'a, Value>>,
     priority: RequestPriority,
     coded_floor: Priority,
+    /// Every validated entry by full URL, so a response can be checked against the request.
+    entries: BTreeMap<Cow<'a, str>, Cow<'a, Value>>,
+    /// The full URL of the Claim an update replaces.
+    previous: Option<Cow<'a, str>>,
 }
 
 struct Party<'a> {
@@ -732,6 +814,17 @@ impl<'a> Request<'a> {
                 .collect(),
             priority: self.priority,
             coded_floor: self.coded_floor,
+            entries: self
+                .entries
+                .into_iter()
+                .map(|(url, resource)| {
+                    (
+                        Cow::Owned(url.into_owned()),
+                        Cow::Owned(resource.into_owned()),
+                    )
+                })
+                .collect(),
+            previous: self.previous.map(|url| Cow::Owned(url.into_owned())),
         }
     }
 }
@@ -868,97 +961,51 @@ fn agreed_code<'a>(concept: &'a Value, system: &str, known: &[&str]) -> Option<O
 
 /// Validate a PAS $submit request parsed with [`parse_json`].
 pub fn validate_request(value: &Value) -> Result<Request<'_>, Error> {
-    let bundle = Bundle::collection(value, "profile-pas-request-bundle")?;
+    validate_request_in(value, Mode::ORDINARY)
+}
+
+/// [`validate_request`] in evaluation mode: strict profile declarations on every checked
+/// resource, including the updated Claim, and coded, release-checked Claim content.
+pub fn validate_request_eval<'a>(
+    value: &'a Value,
+    context: EvalContext<'_>,
+) -> Result<Request<'a>, Error> {
+    validate_request_in(
+        value,
+        Mode {
+            eval: Some(context),
+        },
+    )
+}
+
+fn validate_request_in<'a>(value: &'a Value, mode: Mode<'_>) -> Result<Request<'a>, Error> {
+    let bundle = Bundle::collection(value, "profile-pas-request-bundle", mode)?;
+    // Evaluation mode: every Claim must be a top-level entry, where `previous_claim` below
+    // accepts entry 0 and at most its single related predecessor and refuses any other.
+    if mode.strict() && nested_claim(value, &bundle) {
+        return Err(Error::Profile("nested Claim"));
+    }
     let claim = bundle.entries[0];
     let resource = claim.resource;
     if resource["resourceType"] != "Claim" {
         return Err(Error::Profile("first request entry must be Claim"));
     }
-    let previous = previous_claim(&bundle, claim)?;
-    request_claim_fields(resource, previous.is_some())?;
+    let previous = previous_claim(&bundle, claim, mode)?;
+    request_claim_fields(resource, previous.is_some(), mode)?;
     let patient_entry = bundle.target(claim, &resource["patient"], "Patient")?;
-    patient(patient_entry.resource, "profile-beneficiary")?;
+    patient(patient_entry.resource, "profile-beneficiary", mode)?;
     let insurer = bundle.target(claim, &resource["insurer"], "Organization")?;
-    organization(insurer.resource, "profile-insurer")?;
-    let provider = bundle
-        .resolve(
-            claim,
-            required_text(&resource["provider"]["reference"]).ok_or(Error::Reference)?,
-        )
-        .ok_or(Error::Reference)?;
-    match provider.resource["resourceType"].as_str() {
-        Some("Organization") => organization(provider.resource, "profile-requestor")?,
-        Some("PractitionerRole") => {
-            profile(
-                provider.resource,
-                "PractitionerRole",
-                "profile-practitionerrole",
-            )?;
-            let practitioner =
-                bundle.target(provider, &provider.resource["practitioner"], "Practitioner")?;
-            profile(
-                practitioner.resource,
-                "Practitioner",
-                "profile-practitioner",
-            )?;
-        }
-        _ => return Err(Error::ReferenceType),
-    }
-    let mut focus_count = 0;
-    let mut insurance_sequences = BTreeSet::new();
-    for insurance in required_list(&resource["insurance"], "Claim.insurance")? {
-        let sequence = positive(&insurance["sequence"]).ok_or(Error::ItemCorrelation)?;
-        if !insurance_sequences.insert(sequence) {
-            return Err(Error::ItemCorrelation);
-        }
-        let focal = insurance["focal"]
-            .as_bool()
-            .ok_or(Error::Profile("Claim.insurance.focal"))?;
-        focus_count += usize::from(focal);
-        let coverage = bundle.target(claim, &insurance["coverage"], "Coverage")?;
-        profile(coverage.resource, "Coverage", "profile-coverage")?;
-        let beneficiary = bundle.target(coverage, &coverage.resource["beneficiary"], "Patient")?;
-        // profile-coverage invariant self-beneficiary: without the X12 self code 18 (the published
-        // expression compares code only), the subscriber SHALL be present. Coverage.subscriber
-        // points at profile-subscriber.
-        match coverage.resource.get("subscriber") {
-            Some(subscriber) => patient(
-                bundle.target(coverage, subscriber, "Patient")?.resource,
-                "profile-subscriber",
-            )?,
-            None => {
-                if list(&coverage.resource["relationship"]["coding"])
-                    .iter()
-                    .all(|coding| coding["code"] != "18")
-                {
-                    return Err(Error::Missing("Coverage.subscriber"));
-                }
+    organization(insurer.resource, "profile-insurer", mode)?;
+    claim_parties(&bundle, claim, patient_entry, insurer, mode)?;
+    if let Some(previous) = previous {
+        if mode.strict() {
+            // In evaluation mode the updated Claim gets every party check the update gets.
+            // Its own predecessor would lie outside the Bundle, so a longer chain is refused.
+            if previous.resource.get("related").is_some() {
+                return Err(Error::Profile("Claim update chain"));
             }
+            claim_parties(&bundle, previous, patient_entry, insurer, mode)?;
         }
-        let payors = required_list(&coverage.resource["payor"], "Coverage.payor")?;
-        let payor = bundle.target(coverage, &payors[0], "Organization")?;
-        if payors.len() != 1
-            || coverage.resource["status"] != "active"
-            || !open_concept(&coverage.resource["relationship"])
-            // The memberid slice is discriminated by the MB type pattern alone; its system and
-            // value are 0..1, and the official examples carry the id in Coverage.subscriberId.
-            || list(&coverage.resource["identifier"])
-                .iter()
-                .filter(|value| {
-                    codings(&value["type"]).any(|coding| {
-                        coding == ("http://terminology.hl7.org/CodeSystem/v2-0203", "MB")
-                    })
-                })
-                .count()
-                != 1
-            || !std::ptr::eq(beneficiary.resource, patient_entry.resource)
-            || (focal && !std::ptr::eq(payor.resource, insurer.resource))
-        {
-            return Err(Error::Profile("profile-coverage"));
-        }
-    }
-    if focus_count != 1 {
-        return Err(Error::Profile("Claim.insurance.focal"));
     }
     let (priority, coded_floor) = request_priority(resource)?;
     for collection in ["careTeam", "diagnosis", "procedure", "supportingInfo"] {
@@ -975,6 +1022,13 @@ pub fn validate_request(value: &Value) -> Result<Request<'_>, Error> {
         }
     }
     claim_codes(resource)?;
+    if let Some(context) = mode.eval {
+        coded_claim(resource, context)?;
+        if let Some(previous) = previous {
+            claim_codes(previous.resource)?;
+            coded_claim(previous.resource, context)?;
+        }
+    }
     let mut items = BTreeMap::new();
     let cancelling = previous.is_some() && certification_is(resource, "3")?;
     let request_items = if cancelling && resource.get("item").is_none() {
@@ -1064,7 +1118,112 @@ pub fn validate_request(value: &Value) -> Result<Request<'_>, Error> {
         items,
         priority,
         coded_floor,
+        entries: bundle
+            .entries
+            .iter()
+            .map(|entry| (Cow::Borrowed(entry.url), Cow::Borrowed(entry.resource)))
+            .collect(),
+        previous: previous.map(|previous| Cow::Borrowed(previous.url)),
     })
+}
+
+/// The provider and coverage checks for one submitted Claim: provider role profiles, each
+/// coverage with its beneficiary, subscriber and payor, and exactly one focal coverage whose
+/// payor is the insurer.
+fn claim_parties<'a>(
+    bundle: &Bundle<'a>,
+    claim: Entry<'a>,
+    patient_entry: Entry<'a>,
+    insurer: Entry<'a>,
+    mode: Mode<'_>,
+) -> Result<(), Error> {
+    let provider = bundle
+        .resolve(
+            claim,
+            required_text(&claim.resource["provider"]["reference"]).ok_or(Error::Reference)?,
+        )
+        .ok_or(Error::Reference)?;
+    match provider.resource["resourceType"].as_str() {
+        Some("Organization") => organization(provider.resource, "profile-requestor", mode)?,
+        Some("PractitionerRole") => {
+            profile(
+                provider.resource,
+                "PractitionerRole",
+                "profile-practitionerrole",
+                mode,
+            )?;
+            let practitioner =
+                bundle.target(provider, &provider.resource["practitioner"], "Practitioner")?;
+            profile(
+                practitioner.resource,
+                "Practitioner",
+                "profile-practitioner",
+                mode,
+            )?;
+        }
+        _ => return Err(Error::ReferenceType),
+    }
+    let mut focus_count = 0;
+    let mut insurance_sequences = BTreeSet::new();
+    for insurance in required_list(&claim.resource["insurance"], "Claim.insurance")? {
+        let sequence = positive(&insurance["sequence"]).ok_or(Error::ItemCorrelation)?;
+        if !insurance_sequences.insert(sequence) {
+            return Err(Error::ItemCorrelation);
+        }
+        let focal = insurance["focal"]
+            .as_bool()
+            .ok_or(Error::Profile("Claim.insurance.focal"))?;
+        focus_count += usize::from(focal);
+        let coverage = bundle.target(claim, &insurance["coverage"], "Coverage")?;
+        profile(coverage.resource, "Coverage", "profile-coverage", mode)?;
+        let beneficiary = bundle.target(coverage, &coverage.resource["beneficiary"], "Patient")?;
+        // profile-coverage invariant self-beneficiary: without the X12 self code 18 (the published
+        // expression compares code only), the subscriber SHALL be present. Coverage.subscriber
+        // points at profile-subscriber.
+        match coverage.resource.get("subscriber") {
+            Some(subscriber) => patient(
+                bundle.target(coverage, subscriber, "Patient")?.resource,
+                "profile-subscriber",
+                mode,
+            )?,
+            None => {
+                if list(&coverage.resource["relationship"]["coding"])
+                    .iter()
+                    .all(|coding| coding["code"] != "18")
+                {
+                    return Err(Error::Missing("Coverage.subscriber"));
+                }
+            }
+        }
+        let payors = required_list(&coverage.resource["payor"], "Coverage.payor")?;
+        let payor = bundle.target(coverage, &payors[0], "Organization")?;
+        if mode.strict() {
+            organization(payor.resource, "profile-insurer", mode)?;
+        }
+        if payors.len() != 1
+            || coverage.resource["status"] != "active"
+            || !open_concept(&coverage.resource["relationship"])
+            // The memberid slice is discriminated by the MB type pattern alone; its system and
+            // value are 0..1, and the official examples carry the id in Coverage.subscriberId.
+            || list(&coverage.resource["identifier"])
+                .iter()
+                .filter(|value| {
+                    codings(&value["type"]).any(|coding| {
+                        coding == ("http://terminology.hl7.org/CodeSystem/v2-0203", "MB")
+                    })
+                })
+                .count()
+                != 1
+            || !std::ptr::eq(beneficiary.resource, patient_entry.resource)
+            || (focal && !std::ptr::eq(payor.resource, insurer.resource))
+        {
+            return Err(Error::Profile("profile-coverage"));
+        }
+    }
+    if focus_count != 1 {
+        return Err(Error::Profile("Claim.insurance.focal"));
+    }
+    Ok(())
 }
 
 /// profile-claim cardinalities: Claim.diagnosis.diagnosis[x] 1..1 restricted to CodeableConcept
@@ -1100,13 +1259,84 @@ fn claim_codes(claim: &Value) -> Result<(), Error> {
     Ok(())
 }
 
-fn request_claim_fields(value: &Value, update: bool) -> Result<(), Error> {
+/// Evaluation mode: each item codes its product and category, and each diagnosis carries an
+/// ICD-10-CM coding. Every coding that claims ICD-10-CM must name a member of the loaded release.
+fn coded_claim(claim: &Value, context: EvalContext<'_>) -> Result<(), Error> {
+    // A present `item` or `diagnosis` that is not a non-empty array is malformed, not empty.
+    for item in optional_list(claim, "item")? {
+        if !concept(&item["productOrService"]) || !concept(&item["category"]) {
+            return Err(Error::Profile("Claim.item"));
+        }
+    }
+    for entry in optional_list(claim, "diagnosis")? {
+        icd10_diagnosis(&entry["diagnosisCodeableConcept"], context.icd10cm)?;
+    }
+    Ok(())
+}
+
+/// Whether any Claim in the Bundle `value` is not one of its top-level entry resources: a Claim
+/// among contained resources, inside a nested Bundle's entries, or in any other element that
+/// carries a resource. Top-level Claims are searched as well, so a Claim contained in one is
+/// still found. Only top-level Claims are validated, so no other Claim may stand in a document.
+fn nested_claim(value: &Value, bundle: &Bundle<'_>) -> bool {
+    fn search(value: &Value, top_level: &[&Value]) -> bool {
+        match value {
+            Value::Array(values) => values.iter().any(|value| search(value, top_level)),
+            Value::Object(object) => {
+                (object
+                    .get("resourceType")
+                    .is_some_and(|kind| kind == "Claim")
+                    && !top_level
+                        .iter()
+                        .any(|resource| std::ptr::eq(*resource, value)))
+                    || object.values().any(|child| search(child, top_level))
+            }
+            _ => false,
+        }
+    }
+    let top_level: Vec<&Value> = bundle.entries.iter().map(|entry| entry.resource).collect();
+    search(value, &top_level)
+}
+
+fn icd10_diagnosis(concept: &Value, set: &Icd10Set) -> Result<(), Error> {
+    let mut canonical = false;
+    for coding in list(&concept["coding"]) {
+        let Some(system) = coding["system"].as_str() else {
+            continue;
+        };
+        if system != icd10::SYSTEM && system != icd10::SYSTEM_OID {
+            // A near spelling of the system (a version suffix, another case, a trailing slash)
+            // would otherwise escape the membership check.
+            if system.to_ascii_lowercase().contains("icd-10-cm")
+                || system.contains("2.16.840.1.113883.6.90")
+            {
+                return Err(Error::Terminology("ICD-10-CM system"));
+            }
+            continue;
+        }
+        canonical |= system == icd10::SYSTEM;
+        let code = coding["code"]
+            .as_str()
+            .ok_or(Error::Terminology("ICD-10-CM malformed"))?;
+        set.check(code).map_err(|error| match error {
+            CodeError::Malformed => Error::Terminology("ICD-10-CM malformed"),
+            CodeError::Unknown => Error::Terminology("ICD-10-CM unknown"),
+        })?;
+    }
+    if canonical {
+        Ok(())
+    } else {
+        Err(Error::Terminology("ICD-10-CM required"))
+    }
+}
+
+fn request_claim_fields(value: &Value, update: bool, mode: Mode<'_>) -> Result<(), Error> {
     let name = if update {
         "profile-claim-update"
     } else {
         "profile-claim"
     };
-    profile(value, "Claim", name)?;
+    profile(value, "Claim", name, mode)?;
     let identifiers = required_list(&value["identifier"], "Claim.identifier")?;
     if !claim_fields(value)
         || identifiers.len() > 2
@@ -1117,7 +1347,11 @@ fn request_claim_fields(value: &Value, update: bool) -> Result<(), Error> {
     Ok(())
 }
 
-fn previous_claim<'a>(bundle: &Bundle<'a>, claim: Entry<'a>) -> Result<Option<Entry<'a>>, Error> {
+fn previous_claim<'a>(
+    bundle: &Bundle<'a>,
+    claim: Entry<'a>,
+    mode: Mode<'_>,
+) -> Result<Option<Entry<'a>>, Error> {
     let mut other_claims = bundle
         .entries
         .iter()
@@ -1144,6 +1378,7 @@ fn previous_claim<'a>(bundle: &Bundle<'a>, claim: Entry<'a>) -> Result<Option<En
     request_claim_fields(
         previous.resource,
         previous.resource.get("related").is_some(),
+        mode,
     )?;
     for (key, kind) in [("patient", "Patient"), ("insurer", "Organization")] {
         if !std::ptr::eq(
@@ -1343,10 +1578,47 @@ pub fn validate_response(
     request: &Request<'_>,
     context: ResponseContext<'_>,
 ) -> Result<Response, Error> {
-    let bundle = Bundle::collection(value, "profile-pas-response-bundle")?;
+    validate_response_in(value, request, context, Mode::ORDINARY)
+}
+
+/// [`validate_response`] in evaluation mode.
+pub fn validate_response_eval(
+    value: &Value,
+    request: &Request<'_>,
+    context: ResponseContext<'_>,
+    eval: EvalContext<'_>,
+) -> Result<Response, Error> {
+    validate_response_in(value, request, context, Mode { eval: Some(eval) })
+}
+
+fn validate_response_in(
+    value: &Value,
+    request: &Request<'_>,
+    context: ResponseContext<'_>,
+    mode: Mode<'_>,
+) -> Result<Response, Error> {
+    let bundle = Bundle::collection(value, "profile-pas-response-bundle", mode)?;
     let entry = bundle.entries[0];
     let response = entry.resource;
-    profile(response, "ClaimResponse", "profile-claimresponse")?;
+    profile(response, "ClaimResponse", "profile-claimresponse", mode)?;
+    if let Some(eval) = mode.eval {
+        // Every Claim must be a top-level entry, where `carried_claims` gives each one a
+        // disposition.
+        if nested_claim(value, &bundle) {
+            return Err(Error::Profile("nested Claim"));
+        }
+        for other in &bundle.entries[1..] {
+            if other.resource["resourceType"] == "Claim" {
+                request_claim_fields(
+                    other.resource,
+                    other.resource.get("related").is_some(),
+                    mode,
+                )?;
+                claim_codes(other.resource)?;
+                coded_claim(other.resource, eval)?;
+            }
+        }
+    }
     if !claim_fields(response)
         || bundle
             .entries
@@ -1366,13 +1638,18 @@ pub fn validate_response(
             .target(entry, &response["patient"], "Patient")?
             .resource,
         "profile-beneficiary",
+        mode,
     )?;
     organization(
         bundle
             .target(entry, &response["insurer"], "Organization")?
             .resource,
         "profile-insurer",
+        mode,
     )?;
+    if mode.strict() {
+        carried_claims(&bundle, entry, request, mode)?;
+    }
     for resource in &bundle.entries {
         bundle.references(*resource, Some(&response["request"]), false)?;
     }
@@ -1479,12 +1756,130 @@ pub fn validate_response(
     {
         return Err(Error::Modification);
     }
-    validate_information_requests(response, entry, &bundle, &actions, context)?;
+    validate_information_requests(response, entry, &bundle, &actions, context, mode)?;
     Ok(Response {
         actions,
         business_error: false,
         human_reviewed,
     })
+}
+
+/// Evaluation mode: the disposition of every Claim a response carries. The only Claims accepted
+/// are an exact copy of the validated request Claim and, when that Claim is an update, an exact
+/// copy of the Claim it replaces. Each copy gets the request path's identity, patient, insurer,
+/// provider, coverage and chain-depth checks against the response Bundle, and every resource it
+/// reaches there must be the validated request's resource at the same full URL. Any other carried
+/// Claim (a changed copy, an unrelated Claim, a predecessor without its update) is refused, since
+/// nothing in the request validated it. A response that carries no Claim is unaffected.
+fn carried_claims(
+    bundle: &Bundle<'_>,
+    response: Entry<'_>,
+    request: &Request<'_>,
+    mode: Mode<'_>,
+) -> Result<(), Error> {
+    let mut copy = None;
+    let mut predecessor = None;
+    for claim in bundle.entries[1..]
+        .iter()
+        .filter(|entry| entry.resource["resourceType"] == "Claim")
+    {
+        if claim.url == request.claim_url && claim.resource == request.claim.as_ref() {
+            copy = Some(*claim);
+        } else if request.previous.as_deref() == Some(claim.url) {
+            predecessor = Some(*claim);
+        } else {
+            return Err(Error::ClaimCorrelation);
+        }
+    }
+    let Some(copy) = copy else {
+        // A carried predecessor is only meaningful beside the update that names it.
+        return match predecessor {
+            Some(_) => Err(Error::ClaimCorrelation),
+            None => Ok(()),
+        };
+    };
+    let patient = bundle.target(response, &response.resource["patient"], "Patient")?;
+    let insurer = bundle.target(response, &response.resource["insurer"], "Organization")?;
+    let same_parties = |claim: Entry<'_>| -> Result<(), Error> {
+        for (key, kind, party) in [
+            ("patient", "Patient", patient),
+            ("insurer", "Organization", insurer),
+        ] {
+            if !std::ptr::eq(
+                bundle.target(claim, &claim.resource[key], kind)?.resource,
+                party.resource,
+            ) {
+                return Err(Error::ClaimCorrelation);
+            }
+        }
+        Ok(())
+    };
+    same_parties(copy)?;
+    claim_parties(bundle, copy, patient, insurer, mode)?;
+    if let Some(related) = copy.resource.get("related") {
+        let related = required_list(related, "Claim.related")?;
+        let previous = match related {
+            [only] => bundle
+                .target(copy, &only["claim"], "Claim")
+                .map_err(|_| Error::ClaimCorrelation)?,
+            _ => return Err(Error::ClaimCorrelation),
+        };
+        // As on the request path, the replaced Claim may not itself be an update.
+        if previous.resource.get("related").is_some() {
+            return Err(Error::Profile("Claim update chain"));
+        }
+        if request.previous.as_deref() != Some(previous.url)
+            || predecessor.is_some_and(|carried| carried.url != previous.url)
+        {
+            return Err(Error::ClaimCorrelation);
+        }
+        same_parties(previous)?;
+        claim_parties(bundle, previous, patient, insurer, mode)?;
+    } else if predecessor.is_some() {
+        return Err(Error::ClaimCorrelation);
+    }
+    same_as_request(bundle, copy, request)
+}
+
+/// Every resource reachable from `from` through the response Bundle's references must be the
+/// validated request's resource at the same full URL, with identical content.
+fn same_as_request(
+    bundle: &Bundle<'_>,
+    from: Entry<'_>,
+    request: &Request<'_>,
+) -> Result<(), Error> {
+    fn references<'v>(value: &'v Value, found: &mut Vec<&'v str>) {
+        match value {
+            Value::Array(values) => values.iter().for_each(|value| references(value, found)),
+            Value::Object(object) => {
+                if let Some(reference) = object.get("reference").and_then(Value::as_str) {
+                    found.push(reference);
+                }
+                object.values().for_each(|value| references(value, found));
+            }
+            _ => {}
+        }
+    }
+    let mut seen = BTreeSet::from([from.url]);
+    let mut pending = vec![from];
+    while let Some(entry) = pending.pop() {
+        if request.entries.get(entry.url).map(Cow::as_ref) != Some(entry.resource) {
+            return Err(Error::ClaimCorrelation);
+        }
+        let mut found = Vec::new();
+        references(entry.resource, &mut found);
+        for reference in found {
+            // Contained targets are part of the resource already compared.
+            if reference.starts_with('#') {
+                continue;
+            }
+            let target = bundle.resolve(entry, reference).ok_or(Error::Reference)?;
+            if seen.insert(target.url) {
+                pending.push(target);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn denial_note(item: &Value, response: &Value) -> bool {
@@ -1504,6 +1899,7 @@ fn validate_information_requests(
     bundle: &Bundle<'_>,
     actions: &BTreeMap<u32, Action>,
     context: ResponseContext<'_>,
+    mode: Mode<'_>,
 ) -> Result<(), Error> {
     let mut requested = BTreeSet::new();
     let mut claim_wide = false;
@@ -1518,6 +1914,7 @@ fn validate_information_requests(
             resource,
             "CommunicationRequest",
             "profile-communicationrequest",
+            mode,
         )?;
         if resource["status"] != "active" {
             return Err(Error::PendingInformation);
@@ -1571,7 +1968,24 @@ fn validate_information_requests(
 }
 
 pub fn validate_subscription(value: &Value, sending_systems: &[&str]) -> Result<(), Error> {
-    profile(value, "Subscription", "profile-subscription")?;
+    validate_subscription_in(value, sending_systems, Mode::ORDINARY)
+}
+
+/// [`validate_subscription`] in evaluation mode.
+pub fn validate_subscription_eval(
+    value: &Value,
+    sending_systems: &[&str],
+    eval: EvalContext<'_>,
+) -> Result<(), Error> {
+    validate_subscription_in(value, sending_systems, Mode { eval: Some(eval) })
+}
+
+fn validate_subscription_in(
+    value: &Value,
+    sending_systems: &[&str],
+    mode: Mode<'_>,
+) -> Result<(), Error> {
+    profile(value, "Subscription", "profile-subscription", mode)?;
     structure(value)?;
     let channel = &value["channel"];
     let content = extension(&channel["_payload"], BACKPORT, "backport-payload-content")?;
@@ -1634,7 +2048,37 @@ fn parameter<'a>(values: &'a [Value], name: &str) -> Result<&'a Value, Error> {
 pub fn validate_notification(
     value: &Value,
     subscription_reference: &str,
+    validate_focus: impl FnMut(&Value) -> Result<(), Error>,
+) -> Result<(), Error> {
+    validate_notification_in(
+        value,
+        subscription_reference,
+        validate_focus,
+        Mode::ORDINARY,
+    )
+}
+
+/// [`validate_notification`] in evaluation mode: each response Bundle it carries must declare
+/// its PAS profile before `validate_focus` sees it.
+pub fn validate_notification_eval(
+    value: &Value,
+    subscription_reference: &str,
+    validate_focus: impl FnMut(&Value) -> Result<(), Error>,
+    eval: EvalContext<'_>,
+) -> Result<(), Error> {
+    validate_notification_in(
+        value,
+        subscription_reference,
+        validate_focus,
+        Mode { eval: Some(eval) },
+    )
+}
+
+fn validate_notification_in(
+    value: &Value,
+    subscription_reference: &str,
     mut validate_focus: impl FnMut(&Value) -> Result<(), Error>,
+    mode: Mode<'_>,
 ) -> Result<(), Error> {
     if value["resourceType"] != "Bundle"
         || value["type"] != "history"
@@ -1694,7 +2138,7 @@ pub fn validate_notification(
         let reference = required_text(&parameter(parts, "focus")?["valueReference"]["reference"])
             .ok_or(Error::Notification)?;
         let payload = payloads.remove(reference).ok_or(Error::Notification)?;
-        Bundle::collection(payload, "profile-pas-response-bundle")?;
+        Bundle::collection(payload, "profile-pas-response-bundle", mode)?;
         validate_focus(payload)?;
     }
     (!events.is_empty() && payloads.is_empty())

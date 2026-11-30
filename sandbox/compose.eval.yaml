@@ -1,0 +1,74 @@
+# Layer 1 evaluation verifier for Linux containers.
+#
+# The daemon has no network. It listens on a Unix socket in the layer1-socket volume, which only
+# the trusted runner mounts; agent containers never mount it, the signing key, the tables or the
+# audit volume. Prepare the tables first (uv run --locked python scripts/prepare_eval.py layer1).
+#
+#   MEDVERIFY_LAYER1_CONFIG   host path of the daemon configuration, written by the runner from
+#                             sandbox/layer1.daemon.example.toml. It holds no secret (only the
+#                             SHA-256 of the runner token) and must be readable by uid 65532.
+#                             It names the quarter (2026q3 or 2026q4; the daemon refuses indexes
+#                             that differ from that quarter's pins) and the diagnostic level
+#                             (L0 to L3; the daemon refuses L4).
+#   MEDVERIFY_LAYER1_KEY      host path of the 64-hex-character Ed25519 seed; the file must be
+#                             mode 0600 and owned by uid 65532, the daemon's user
+#
+# A read-only service accepts only file-backed configs, so the configuration is a file rather
+# than inline content. The image creates the socket and audit directories with mode 0700 and
+# owner 65532, so a fresh named volume starts private and needs no provisioning. The daemon
+# refuses a key file or audit directory that another user owns or that group or others can
+# read, and one with a symbolic link or a directory others could change on its path. After an
+# abrupt exit it removes its stale socket on the next start, so the volume can be reused.
+# A runner joins by mounting the volume and running as uid 65532, since the socket is 0600:
+#   volumes: [medverify-eval_layer1-socket:/run/medverify-socket]
+
+name: medverify-eval
+
+services:
+  layer1:
+    build:
+      context: ..
+      dockerfile_inline: |
+        FROM rust:1-slim-bookworm@sha256:bb875b0f8ce726053e259034848c471840e96bfe591fd52556178ae9a05e6126 AS build
+        WORKDIR /src
+        COPY Cargo.toml Cargo.lock ./
+        COPY crates crates
+        COPY policy policy
+        COPY data/eval/index_pins.json data/eval/index_pins.json
+        RUN cargo build --locked --release -p medverify-daemon \
+            && install -d -m 0700 /out/lib/medverify-audit /out/run/medverify-socket
+        FROM gcr.io/distroless/cc-debian12:nonroot@sha256:9dac0a79194e45a7da0158a9c6da57b217585af0786db3845d1f0ec1a0dd182f
+        COPY --from=build /src/target/release/medverify-daemon /usr/local/bin/medverify-daemon
+        # Copying the parents carries each private directory's own 0700 mode into the image;
+        # copying the directory itself would create its destination 0755.
+        COPY --from=build --chown=65532:65532 /out/lib/ /var/lib/
+        COPY --from=build --chown=65532:65532 /out/run/ /run/
+        ENTRYPOINT ["/usr/local/bin/medverify-daemon", "--config", "/etc/medverify/daemon.toml"]
+    image: medverify-eval/layer1:local
+    user: "65532:65532"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    configs:
+      - source: layer1_config
+        target: /etc/medverify/daemon.toml
+    secrets:
+      - source: layer1_signing_key
+        target: signing.key
+    volumes:
+      - ../.cache/eval/layer1:/layer1:ro
+      - layer1-socket:/run/medverify-socket
+      - layer1-audit:/var/lib/medverify-audit
+
+configs:
+  layer1_config:
+    file: ${MEDVERIFY_LAYER1_CONFIG:?host path of the daemon configuration}
+
+secrets:
+  layer1_signing_key:
+    file: ${MEDVERIFY_LAYER1_KEY:?path to the signing key file}
+
+volumes:
+  layer1-socket:
+  layer1-audit:

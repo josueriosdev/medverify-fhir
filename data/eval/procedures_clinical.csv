@@ -1,0 +1,121 @@
+code,label
+Y9001,Arthroscopic knee surgery with partial removal of a torn meniscus
+Y9002,Radiofrequency ablation of the sensory nerves to one lumbar facet joint
+Y9003,Implantation of a vagus nerve stimulator electrode and pulse generator
+Y9004,Transvenous implantation of a phrenic nerve stimulation system for central sleep apnea
+Y9005,Percutaneous implantation of a peripheral nerve stimulator electrode for chronic pain
+Y9006,Implantation of an artificial urinary sphincter for stress incontinence
+Y9007,Implantation of a sacral nerve stimulator electrode for urinary urge incontinence
+Y9008,Insertion of an inflatable penile prosthesis for erectile dysfunction
+Y9009,Percutaneous vertebral augmentation with cement for one compressed vertebral body
+Y9010,Transforaminal epidural steroid injection at one lumbar level
+Y9011,Anterior cervical discectomy with interbody fusion at one level
+Y9012,Implantation of a hypoglossal nerve stimulator with a breathing sensor for obstructive sleep apnea
+Y9013,"Application of a skin substitute graft to a chronic leg ulcer, first 25 square centimeters"
+Y9014,Stereotactic implantation of deep brain stimulation electrodes
+Y9015,Percutaneous image-guided lumbar decompression of a thickened ligamentum flavum
+Y9016,Fluoroscopic guidance with contrast confirmation for a spinal needle procedure
+Y9017,Anterior plate fixation spanning two or three cervical vertebrae
+Y9018,Arthroscopic reconstruction of the anterior cruciate ligament with a tendon graft
+Y9019,Arthroscopic smoothing of damaged knee cartilage with removal of loose fragments
+Y9020,Arthroscopic removal of inflamed synovial lining from one knee compartment
+Y9021,Diagnostic arthroscopic inspection of the knee without repair
+Y9022,Needle aspiration of fluid from the knee joint
+Y9023,Corticosteroid injection into the knee joint
+Y9024,Ultrasound guidance for needle placement into a joint
+Y9025,Arthroscopic release of a tight lateral patellar retinaculum
+Y9026,Application of a long-leg splint after knee surgery
+Y9027,Diagnostic anesthetic block of the nerves to one lumbar facet joint
+Y9028,Interlaminar epidural steroid injection in the cervical or thoracic spine
+Y9029,Sacroiliac joint injection of anesthetic or steroid
+Y9030,Trigger point injection into one or two muscle groups
+Y9031,Local anesthetic infiltration at a needle entry site
+Y9032,Caudal epidural steroid injection through the sacral hiatus
+Y9033,Anesthetic block of a single peripheral nerve for pain
+Y9034,Revision or removal of an implanted neurostimulator electrode
+Y9035,Replacement of an implanted neurostimulator pulse generator
+Y9036,Electronic analysis and programming of an implanted neurostimulator
+Y9037,Intraoperative nerve monitoring during device placement
+Y9038,Midurethral sling placement for female stress urinary incontinence
+Y9039,Transurethral injection of a bulking agent for urinary incontinence
+Y9040,Removal and replacement of components of an inflatable penile prosthesis
+Y9041,Diagnostic cystourethroscopy
+Y9042,Multichannel urodynamic study of bladder filling and voiding pressures
+Y9043,Electronic measurement of urine flow rate
+Y9044,Bladder ultrasound measurement of post-void residual urine
+Y9045,Insertion of a temporary indwelling bladder catheter
+Y9046,Posterior lumbar laminectomy with nerve root decompression at one level
+Y9047,Placement of a structural interbody spacer between two vertebral bodies
+Y9048,Harvest of bone graft from the patient's iliac crest through a separate incision
+Y9049,Percutaneous needle biopsy of a vertebral body
+Y9050,Placement of donor bone chips to promote spinal fusion
+Y9051,Fluoroscopic confirmation of the operative spinal level
+Y9052,"Split-thickness skin graft from the patient's own skin to the trunk or legs, first 100 square centimeters"
+Y9053,"Excisional debridement of skin, subcutaneous tissue and muscle from a wound"
+Y9054,Negative pressure wound therapy with a durable pump for a wound over 50 square centimeters
+Y9055,Selective removal of devitalized wound tissue without anesthesia
+Y9056,Application of a multilayer compression wrap below the knee
+Y9057,Wound irrigation and cleansing with a topical dressing
+Y9058,Paring of a single thickened skin callus
+Y9059,Topical anesthetic application before wound care
+Y9060,Dressing change on a small superficial wound
+Y9061,Left heart catheterization with coronary artery angiography
+Y9062,Transesophageal echocardiogram with image acquisition and interpretation
+Y9063,Complete transthoracic echocardiogram with spectral and color Doppler
+Y9064,Exercise treadmill stress test with continuous electrocardiographic monitoring
+Y9065,Limited transthoracic echocardiogram for a focused clinical question
+Y9066,Twelve-lead electrocardiogram with interpretation and report
+Y9067,Ambulatory heart rhythm recording for up to 48 hours
+Y9068,Heart rhythm strip recording with interpretation
+Y9069,Arterial puncture to sample blood gases
+Y9070,Injection of an ultrasound contrast agent during cardiac imaging
+Y9071,Colonoscopy with snare removal of one or more polyps
+Y9072,Upper endoscopy with balloon dilation of a narrowed esophagus
+Y9073,Colonoscopy with cold forceps biopsy
+Y9074,Upper endoscopy with biopsy of the stomach or esophagus
+Y9075,Diagnostic colonoscopy with inspection only
+Y9076,Diagnostic upper endoscopy with inspection only
+Y9077,Flexible sigmoidoscopy with inspection only
+Y9078,Submucosal injection of an ink marker during endoscopy
+Y9079,Clip placement to control minor bleeding during endoscopy
+Y9080,Endoscopic washing and suction of retained bowel contents
+Y9081,Routine cataract extraction with insertion of an intraocular lens
+Y9082,Complex cataract extraction with intraocular lens insertion and an iris expansion device
+Y9083,Laser opening of a clouded posterior lens capsule
+Y9084,Laser iridotomy for narrow-angle glaucoma
+Y9085,Intravitreal injection of medication
+Y9086,Subconjunctival injection of medication
+Y9087,Anterior chamber paracentesis to lower eye pressure
+Y9088,Retrobulbar injection of local anesthetic
+Y9089,Irrigation of the eye surface
+Y9090,Optical biometry to calculate intraocular lens power
+Y9091,"Excision of a malignant skin lesion on the trunk with margins, 2.1 to 3.0 centimeters"
+Y9092,"Microscopically controlled excision of a skin cancer on the head or neck, first stage"
+Y9093,"Excision of a benign skin lesion on the arm, 1.1 to 2.0 centimeters"
+Y9094,"Layered closure of a wound, 2.6 to 7.5 centimeters"
+Y9095,Shave removal of a raised skin lesion
+Y9096,Punch biopsy of one skin lesion
+Y9097,Freezing destruction of up to 14 precancerous skin lesions
+Y9098,Single-layer repair of a superficial wound up to 2.5 centimeters
+Y9099,Incision and drainage of a simple skin abscess
+Y9100,Chemical cautery to stop bleeding at a biopsy site
+Y9101,Endoscopic sinus surgery with enlargement of the maxillary sinus opening
+Y9102,Septoplasty with removal of deviated septal cartilage
+Y9103,Balloon dilation of the maxillary sinus opening
+Y9104,Radiofrequency reduction of the inferior nasal turbinates
+Y9105,Diagnostic nasal endoscopy
+Y9106,Flexible laryngoscopy with inspection only
+Y9107,Instrument removal of impacted ear wax
+Y9108,Topical decongestant and anesthetic applied to the nasal lining
+Y9109,Placement of absorbable nasal packing
+Y9110,Control of a simple front-of-nose bleed
+Y9111,"Moderate sedation given by the physician performing the procedure, first 15 minutes"
+Y9112,Insertion of a peripheral intravenous catheter
+Y9113,Venous blood draw by needle
+Y9114,Intravenous push of a single medication
+Y9115,Intramuscular or subcutaneous therapeutic injection
+Y9116,Continuous pulse oximetry during a procedure
+Y9117,Point-of-care blood glucose test
+Y9118,"Intravenous hydration infusion, first hour"
+Y9119,Surgical site dressing applied at the end of a procedure
+Y9120,Single-use sterile procedure tray

@@ -3,7 +3,7 @@ pub use crate::state::State;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use time::macros::format_description;
+use time::macros::{date, format_description};
 use time::{Date, Duration, Month};
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -356,7 +356,17 @@ impl Policy {
             return Route::OutOfScope;
         }
         if let Some(exemption) = service.exemption {
-            if service.individual_npi == Some(exemption.npi)
+            // With claim roles, the exempted individual must sit in the field the setting uses.
+            let identified = match service.claim_npis {
+                Some(roles) => {
+                    roles.matches(service.site, exemption.npi)
+                        && service
+                            .individual_npi
+                            .is_none_or(|npi| npi == exemption.npi)
+                }
+                None => service.individual_npi == Some(exemption.npi),
+            };
+            if identified
                 && exemption.issuer == self.participant
                 && !exemption.notice_id.trim().is_empty()
                 && exemption.effective >= self.exemption_start
@@ -380,6 +390,65 @@ impl Policy {
             }
             Stage::Planning { .. } | Stage::Claim(None) => Route::PrePaymentReview(row.category),
         }
+    }
+
+    /// Line-level outcome of one prior authorization decision. From April 1, 2026 a request
+    /// can be partially affirmed (CMS WISeR guide section 4.1.3): some lines affirmed, others
+    /// not. A line whose code is an Appendix C associated service of a non-affirmed primary line
+    /// in the same request is non-affirmed with it. Before that date a request is decided as a
+    /// whole, so a mixed result is an error.
+    pub fn line_decisions(
+        &self,
+        decided: Date,
+        lines: &[DecisionLine],
+    ) -> Result<LineDecisions, DecisionError> {
+        if lines.is_empty() {
+            return Err(DecisionError::NoLines);
+        }
+        let mut sequences = BTreeSet::new();
+        if !lines.iter().all(|line| sequences.insert(line.sequence)) {
+            return Err(DecisionError::DuplicateSequence);
+        }
+        let mut result = LineDecisions {
+            decision: RequestDecision::ProvisionalAffirmation,
+            affirmed: Vec::new(),
+            non_affirmed: Vec::new(),
+            cascaded: Vec::new(),
+        };
+        for line in lines {
+            let cascades = line.decision == PriorDecision::ProvisionalAffirmation
+                && self.appendix_c.iter().any(|row| {
+                    row.associated == line.code
+                        && lines.iter().any(|primary| {
+                            primary.code == row.primary
+                                && primary.decision == PriorDecision::NonAffirmation
+                        })
+                });
+            if cascades {
+                result.cascaded.push(line.sequence);
+                result.non_affirmed.push(line.sequence);
+            } else if line.decision == PriorDecision::NonAffirmation {
+                result.non_affirmed.push(line.sequence);
+            } else {
+                result.affirmed.push(line.sequence);
+            }
+        }
+        for list in [
+            &mut result.affirmed,
+            &mut result.non_affirmed,
+            &mut result.cascaded,
+        ] {
+            list.sort_unstable();
+        }
+        result.decision = match (result.affirmed.is_empty(), result.non_affirmed.is_empty()) {
+            (false, true) => RequestDecision::ProvisionalAffirmation,
+            (true, false) => RequestDecision::NonAffirmation,
+            _ if decided < PARTIAL_AFFIRMATION_START => {
+                return Err(DecisionError::PartialBeforeEffectiveDate)
+            }
+            _ => RequestDecision::PartialAffirmation,
+        };
+        Ok(result)
     }
 
     /// Pass the linked primary and associated lines from one encounter.
@@ -407,6 +476,13 @@ impl Npi {
     pub fn new(value: &str) -> Option<Self> {
         (value.len() == 10 && value.bytes().all(|b| b.is_ascii_digit()))
             .then(|| Self(value.parse().expect("ten decimal digits fit in u64")))
+    }
+}
+
+impl<'de> Deserialize<'de> for Npi {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::new(&String::deserialize(deserializer)?)
+            .ok_or_else(|| serde::de::Error::custom("NPI must be ten ASCII digits"))
     }
 }
 
@@ -439,6 +515,30 @@ pub struct PriorRequest<'a> {
     pub outcome: AssessmentOutcome,
 }
 
+/// The individual NPIs a claim reports, by field. Supplied, they decide which field must hold
+/// an exempted individual (CMS WISeR guide section 5.1): the rendering provider for office and
+/// home services, the referring or ordering provider on an ASC facility claim, and the
+/// operating physician on a hospital outpatient claim.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ClaimNpis {
+    pub rendering: Option<Npi>,
+    pub referring: Option<Npi>,
+    pub ordering: Option<Npi>,
+    pub operating: Option<Npi>,
+}
+
+impl ClaimNpis {
+    pub fn matches(self, site: Site, npi: Npi) -> bool {
+        match site {
+            Site::Office | Site::Home => self.rendering == Some(npi),
+            Site::Asc => self.referring == Some(npi) || self.ordering == Some(npi),
+            Site::HospitalOutpatient => self.operating == Some(npi),
+            Site::Inpatient | Site::Other => false,
+        }
+    }
+}
+
 /// Evidence from a verified participant notice supplied by the caller.
 #[derive(Clone, Copy, Debug)]
 pub struct Exemption<'a> {
@@ -464,6 +564,9 @@ pub struct Service<'a> {
     pub diagnoses: &'a [&'a str],
     pub same_claim_codes: &'a [ProcedureCode],
     pub individual_npi: Option<Npi>,
+    /// When present, exemption routing requires the exempted individual in the field this
+    /// site uses; see [`ClaimNpis`].
+    pub claim_npis: Option<ClaimNpis>,
     pub exemption: Option<Exemption<'a>>,
 }
 
@@ -473,6 +576,59 @@ pub enum PriorDecision {
     ProvisionalAffirmation,
     NonAffirmation,
 }
+
+/// First decision date on which a request may be partially affirmed.
+pub const PARTIAL_AFFIRMATION_START: Date = date!(2026 - 04 - 01);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RequestDecision {
+    ProvisionalAffirmation,
+    NonAffirmation,
+    PartialAffirmation,
+}
+
+/// One line of a prior authorization decision, as the reviewer decided it.
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecisionLine {
+    pub sequence: u32,
+    #[serde(deserialize_with = "procedure")]
+    pub code: ProcedureCode,
+    pub decision: PriorDecision,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct LineDecisions {
+    pub decision: RequestDecision,
+    pub affirmed: Vec<u32>,
+    pub non_affirmed: Vec<u32>,
+    /// Associated lines non-affirmed because their primary line was.
+    pub cascaded: Vec<u32>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DecisionError {
+    NoLines,
+    DuplicateSequence,
+    /// Lines were decided differently before partial affirmation took effect.
+    PartialBeforeEffectiveDate,
+}
+
+impl fmt::Display for DecisionError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::NoLines => "a decision needs at least one line",
+            Self::DuplicateSequence => "decision lines repeat a sequence number",
+            Self::PartialBeforeEffectiveDate => {
+                "partial affirmation is not available before 2026-04-01"
+            }
+        })
+    }
+}
+
+impl std::error::Error for DecisionError {}
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]

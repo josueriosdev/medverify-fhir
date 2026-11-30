@@ -3,6 +3,7 @@ use medverify_core::cms;
 use medverify_core::encoding::{
     encode_code_b36, encode_epoch_day, MueRecord, NcciPtpRecord, NO_DELETION_DATE,
 };
+use medverify_core::icd10::{self, Expected, Icd10Set};
 use medverify_core::index::{write_mue, write_ptp, CatalogMode, MmapMueIndex, MmapPtpIndex};
 use medverify_core::stress;
 use std::collections::HashSet;
@@ -17,7 +18,7 @@ use time::{macros::format_description, Date};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 const PTP_FILE: &str = "ncci_ptp.bin";
 const MUE_FILE: &str = "ncci_mue.bin";
-const USAGE: &str = "usage: medverify-index <synthetic|licensed|cms-tsv> --data DIR --out DIR     or medverify-index synthetic-stress --rows N [--out DIR]     or medverify-index verify-licensed DIR PTP_ROWS MUE_ROWS";
+const USAGE: &str = "usage: medverify-index <synthetic|licensed|cms-tsv> --data DIR --out DIR [--procedures FILE]     or medverify-index synthetic-stress --rows N [--out DIR]     or medverify-index verify-licensed DIR PTP_ROWS MUE_ROWS     or medverify-index icd10 --source FILE --release FY2027 --out FILE";
 const STRESS_CLAIMS: usize = 4_096;
 const STRESS_FAILED: &str = "synthetic stress verification failed";
 
@@ -43,18 +44,14 @@ fn read_csv(
     Ok(())
 }
 
-fn validate_catalog(data: &Path) -> Result<()> {
+fn validate_catalog(procedures: &Path) -> Result<()> {
     let mut expected: HashSet<_> = (9001..=9120).map(|n| format!("Y{n}")).collect();
-    read_csv(
-        &data.join("procedures_synthetic.csv"),
-        &["code", "label"],
-        |row| {
-            if !expected.remove(&row[0]) || row[1].trim().is_empty() {
-                return Err("invalid synthetic procedure or label".into());
-            }
-            Ok(())
-        },
-    )?;
+    read_csv(procedures, &["code", "label"], |row| {
+        if !expected.remove(&row[0]) || row[1].trim().is_empty() {
+            return Err("invalid synthetic procedure or label".into());
+        }
+        Ok(())
+    })?;
     if !expected.is_empty() {
         return Err("incomplete synthetic catalog".into());
     }
@@ -108,10 +105,11 @@ fn same_file(a: &Path, b: &Path) -> io::Result<bool> {
 
 type Records = (Vec<NcciPtpRecord>, Vec<MueRecord>);
 
-fn read_csv_records(mode: CatalogMode, data: &Path) -> Result<Records> {
+fn read_csv_records(mode: CatalogMode, data: &Path, procedures: Option<&Path>) -> Result<Records> {
     let suffix = match mode {
         CatalogMode::Synthetic => {
-            validate_catalog(data)?;
+            let default = data.join("procedures_synthetic.csv");
+            validate_catalog(procedures.unwrap_or(&default))?;
             "_synthetic"
         }
         CatalogMode::Licensed | CatalogMode::SyntheticStress => "",
@@ -332,6 +330,65 @@ fn verify_licensed(mut args: impl Iterator<Item = OsString>) -> Result<()> {
     Ok(())
 }
 
+/// Compile the CDC code list into a sorted fixed-width set, publish it atomically, then reload
+/// it and compare every record with the source.
+fn compile_icd10(mut args: impl Iterator<Item = OsString>) -> Result<()> {
+    let (mut source, mut release, mut out) = (None, None, None);
+    while let Some(option) = args.next() {
+        let slot = match option.to_str() {
+            Some("--source") if source.is_none() => &mut source,
+            Some("--release") if release.is_none() => &mut release,
+            Some("--out") if out.is_none() => &mut out,
+            _ => return Err("unknown or duplicate option".into()),
+        };
+        *slot = Some(args.next().ok_or("missing option value")?);
+    }
+    let source = PathBuf::from(source.ok_or("--source is required")?);
+    let out = PathBuf::from(out.ok_or("--out is required")?);
+    let expected = match release.as_deref().and_then(|r| r.to_str()) {
+        Some("FY2027") => Expected::FY2027,
+        _ => return Err("--release must be FY2027".into()),
+    };
+    let records = icd10::read_source(io::BufReader::new(File::open(&source)?))?;
+    if records.len() != expected.count {
+        return Err(format!(
+            "expected {} ICD-10-CM codes, found {}",
+            expected.count,
+            records.len()
+        )
+        .into());
+    }
+    let parent = out
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    fs::create_dir_all(parent)?;
+    let mut staged = tempfile::NamedTempFile::new_in(parent)?;
+    let mut writer = io::BufWriter::new(staged.as_file_mut());
+    icd10::write_set(&mut writer, expected.release, &records)?;
+    io::Write::flush(&mut writer)?;
+    drop(writer);
+    staged.as_file().sync_all()?;
+    // The pinned digest rejects a source that differs from the verified CDC release.
+    let loaded = Icd10Set::open(staged.path(), &expected)?;
+    if loaded.records() != records.as_slice() {
+        return Err("compiled ICD-10-CM set differs from its source".into());
+    }
+    drop(loaded);
+    staged.persist(&out).map_err(|error| error.error)?;
+    let published = Icd10Set::open(&out, &expected)?;
+    if published.records() != records.as_slice() {
+        return Err("published ICD-10-CM set differs from its source".into());
+    }
+    println!(
+        "{}: {} ICD-10-CM codes; payload SHA-256 {}",
+        published.release(),
+        published.len(),
+        hex::encode(published.payload_sha256())
+    );
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let source = args.next();
@@ -342,14 +399,20 @@ fn run() -> Result<()> {
     if source == Some("verify-licensed") {
         return verify_licensed(args);
     }
+    if source == Some("icd10") {
+        return compile_icd10(args);
+    }
     if !matches!(source, Some("synthetic" | "licensed" | "cms-tsv")) {
         return Err(USAGE.into());
     }
-    let (mut data, mut out) = (None, None);
+    let (mut data, mut out, mut procedures) = (None, None, None);
     while let Some(option) = args.next() {
         let slot = match option.to_str() {
             Some("--data") if data.is_none() => &mut data,
             Some("--out") if out.is_none() => &mut out,
+            Some("--procedures") if procedures.is_none() && source == Some("synthetic") => {
+                &mut procedures
+            }
             _ => return Err("unknown or duplicate option".into()),
         };
         *slot = Some(PathBuf::from(args.next().ok_or("missing directory")?));
@@ -359,11 +422,11 @@ fn run() -> Result<()> {
     let (mode, records) = match source {
         Some("synthetic") => (
             CatalogMode::Synthetic,
-            read_csv_records(CatalogMode::Synthetic, &data)?,
+            read_csv_records(CatalogMode::Synthetic, &data, procedures.as_deref())?,
         ),
         Some("licensed") => (
             CatalogMode::Licensed,
-            read_csv_records(CatalogMode::Licensed, &data)?,
+            read_csv_records(CatalogMode::Licensed, &data, None)?,
         ),
         _ => (CatalogMode::Licensed, cms::load(&data)?),
     };
