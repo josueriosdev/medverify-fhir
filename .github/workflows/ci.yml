@@ -99,6 +99,12 @@ jobs:
           PROPTEST_CASES: "10000"
           MEDVERIFY_MIN_PROPTEST_CASES: "10000"
         run: cargo test --locked -p medverify-core --test ncci_mue
+      - name: Diagnostic budgets per level and L4 rejection
+        # Enumerates every wire value one violation can take at L0-L3 against the 1, 5, 9.3 and
+        # 15.3-bit ceilings, and refuses L4 in configuration and in requests.
+        run: >-
+          cargo test --locked -p medverify-daemon --test diagnostics_budget &&
+          cargo test --locked -p medverify-daemon --lib -- config:: server::tests::check_requests
       - run: cargo test --locked --workspace
       - name: Validate published HL7 PAS 2.2.1 examples
         shell: bash
@@ -158,12 +164,14 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
       - run: uv sync --locked
       - run: uv run --locked maturin develop --release
+      - name: Layer 1 evaluation inputs (CDC FY2027 ICD-10-CM set and both catalog quarters)
+        run: uv run --locked python scripts/prepare_eval.py layer1
       - run: uv run --locked pytest -q
       - run: uv run --locked mypy --strict python/
       - run: uv run --locked python -m mypy.stubtest medverify._medverify medverify.wiser medverify.fhir_pas
       - run: >-
           uv run --locked mypy --strict scripts/sandbox_common.py scripts/fetch_sandbox.py scripts/seed_hapi.py
-          scripts/check_reset.py scripts/run_inferno.py scripts/inspect_release.py
+          scripts/check_reset.py scripts/run_inferno.py scripts/inspect_release.py scripts/prepare_eval.py
       - run: uv run --locked ruff check .
       - name: Source distribution builds alone
         run: bash scripts/check_sdist.sh "$RUNNER_TEMP/sdist-check"
@@ -187,6 +195,64 @@ jobs:
         env:
           UV_PROJECT_ENVIRONMENT: .venv-ft
         run: uv run --locked --python 3.14t pytest -q tests/test_bindings.py tests/test_policy_bindings.py
+
+  windows:
+    # The daemon's Windows build: the audit-storage owner, DACL and parent policy, its tests,
+    # and the restricted-identity ACL checks against a real daemon. Linux jobs never compile it.
+    needs: hygiene
+    if: needs.hygiene.outputs.code == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      # The runner's workspace has a parent whose owner the audit-storage policy does not trust,
+      # so audit roots in tests live under a provisioned private base instead (docs/LAYER1.md).
+      CARGO_TARGET_DIR: C:\mv-ci\target
+      MEDVERIFY_DAEMON_TEST_DIR: C:\mv-ci\daemon-tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Private base for audit-storage tests
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+          "runner account: $sid"
+          New-Item -ItemType Directory -Force C:\mv-ci | Out-Null
+          icacls C:\mv-ci /inheritance:r /grant:r "*${sid}:(OI)(CI)F" "*S-1-5-18:(OI)(CI)F"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # Owners of the provisioned base, the workspace and their parents, for diagnosing
+          # refusals. Diagnostics only: a failure here never fails the step.
+          foreach ($start in @('C:\mv-ci', $env:GITHUB_WORKSPACE)) {
+            try {
+              $item = Get-Item -LiteralPath $start
+              while ($item) {
+                $acl = Get-Acl -LiteralPath $item.FullName
+                "{0}`n  owner: {1}`n  sddl: {2}" -f $item.FullName, $acl.Owner, $acl.Sddl
+                $item = $item.Parent
+              }
+            } catch { "could not read the permissions above ${start}: $_" }
+          }
+      - name: Toolchain
+        run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # The target directory is C:\mv-ci\target, outside the workspace; cache ~/.cargo only.
+          cache-targets: false
+      - name: Clippy on the Windows build of the daemon
+        run: cargo clippy --locked -p medverify-daemon --all-targets -- -D warnings
+      - name: Daemon tests, including Windows audit storage
+        run: cargo test --locked -p medverify-daemon -- --test-threads=1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --locked
+      - run: uv run --locked maturin develop --release
+      - name: Layer 1 evaluation inputs (CDC FY2027 ICD-10-CM set and both catalog quarters)
+        run: uv run --locked python scripts/prepare_eval.py layer1
+      - name: Audit storage against a restricted identity
+        run: uv run --locked pytest -q tests/test_daemon_boundary.py -k windows
 
   sandbox:
     needs: hygiene

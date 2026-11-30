@@ -1,0 +1,15 @@
+# Configuration of the Layer 1 daemon in sandbox/compose.eval.yaml. The runner writes a copy
+# with its own values and passes its host path as MEDVERIFY_LAYER1_CONFIG. Paths are inside the
+# container. The file holds no secret.
+
+listen = "unix:/run/medverify-socket/layer1.sock"
+signing_key = "file:/run/secrets/signing.key"
+# 2026q3 or 2026q4; index_dir must name the same quarter.
+quarter = "2026q4"
+index_dir = "/layer1/2026q4"
+icd10_set = "/layer1/icd10cm-FY2027.bin"
+audit_dir = "/var/lib/medverify-audit"
+# SHA-256 (64 lowercase hexadecimal characters) of the bearer token the runner sends.
+runner_token_sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+# L0 to L3; L4 is refused.
+diagnostic_level = "L2"

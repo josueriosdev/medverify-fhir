@@ -4,6 +4,7 @@ pub mod claim;
 pub mod cms;
 pub mod encoding;
 pub mod fhir_pas;
+pub mod icd10;
 pub mod index;
 pub mod mue;
 pub mod ncci;

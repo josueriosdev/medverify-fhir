@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/medverify-core", "crates/medverify-py"]
+members = ["crates/medverify-core", "crates/medverify-daemon", "crates/medverify-py"]
 resolver = "2"
 
 [workspace.package]

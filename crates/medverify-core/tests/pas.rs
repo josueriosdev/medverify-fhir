@@ -513,6 +513,86 @@ fn cms_rule_excludes_drug_items_individually_and_applies_to_covered_payers() {
 }
 
 #[test]
+fn eval_classification_reports_contradictory_codings_in_either_order() {
+    // Regression: the ordinary classifier stops at the first drug coding, so an item that is
+    // also coded as a medical service was cleared by the drug exclusion.
+    let medical_coding = json!({"system": MEDICAL, "code": "Y9010"});
+    let drug = json!({"system": "http://hl7.org/fhir/sid/ndc", "code": "00000-0000-00"});
+    let rxnorm = json!({"system": "http://www.nlm.nih.gov/research/umls/rxnorm", "code": "1191"});
+    let unknown = json!({"system": "https://example.test/other", "code": "Z1"});
+    let classify = |codings: Vec<Value>| {
+        let mut submission = request();
+        submission["entry"][0]["resource"]["item"][1]["productOrService"]["coding"] =
+            json!(codings);
+        let parsed = validate_request(&submission).unwrap();
+        let item = parsed.items().nth(1).unwrap();
+        (
+            item.service_classification(medical),
+            item.service_kind(medical),
+        )
+    };
+    use ServiceClassification::*;
+    for codings in [
+        vec![medical_coding.clone(), drug.clone()],
+        vec![drug.clone(), medical_coding.clone()],
+        vec![unknown.clone(), drug.clone(), medical_coding.clone()],
+    ] {
+        let (classification, ordinary) = classify(codings.clone());
+        assert_eq!(classification, Conflict, "{codings:?}");
+        // The ordinary classification is unchanged.
+        assert_eq!(ordinary, Some(ServiceKind::Drug), "{codings:?}");
+    }
+    for (codings, expected) in [
+        (vec![drug.clone(), rxnorm.clone()], Kind(ServiceKind::Drug)),
+        (vec![drug.clone()], Kind(ServiceKind::Drug)),
+        (
+            vec![medical_coding.clone(), medical_coding.clone()],
+            Kind(ServiceKind::Medical),
+        ),
+        (
+            vec![unknown.clone(), medical_coding.clone()],
+            Kind(ServiceKind::Medical),
+        ),
+        (vec![drug.clone(), unknown.clone()], Kind(ServiceKind::Drug)),
+        (vec![unknown.clone()], Unrecognized),
+    ] {
+        assert_eq!(classify(codings.clone()).0, expected, "{codings:?}");
+    }
+
+    // A resolved kind goes through the same scope and clock rules as the ordinary path.
+    let received = zoned("2026-07-06T09:00:00-07:00[America/Los_Angeles]");
+    let submission = request();
+    let parsed = validate_request(&submission).unwrap();
+    let items: Vec<_> = parsed.items().collect();
+    let clock = timeline(&received, Plan::MedicareAdvantage, Priority::Standard);
+    for (late_at, expected_late) in [
+        ("2026-07-07T09:00:00-07:00", false),
+        ("2026-07-20T00:00:00Z", true),
+    ] {
+        let event = Some(CommunicatedAction {
+            action: Action::Approved,
+            at: ts(late_at),
+        });
+        let ordinary = clock.assess_item(items[0], medical, event);
+        let classified =
+            clock.assess_classified_item(items[0], None, Some(ServiceKind::Medical), event);
+        assert_eq!(ordinary, classified);
+        assert_eq!(
+            matches!(classified, Ok(Timeliness::Late { .. })),
+            expected_late
+        );
+    }
+    assert_eq!(
+        clock.assess_classified_item(items[1], None, Some(ServiceKind::Drug), None),
+        Ok(Timeliness::OutsideScope(TimingScope::DrugExcluded))
+    );
+    assert_eq!(
+        clock.assess_classified_item(items[0], None, None, None),
+        Ok(Timeliness::OutsideScope(TimingScope::UnclassifiedService))
+    );
+}
+
+#[test]
 fn expedited_uses_elapsed_hours_and_standard_uses_local_calendar_days_through_dst() {
     for (received, expedited, standard) in [
         (

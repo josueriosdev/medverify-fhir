@@ -80,6 +80,17 @@ medverify verify-receipt receipt.json --public-key public.key
 
 [Receipt format and operator workflow](docs/RECEIPTS.md)
 
+## Layer 1 evaluation verifier
+
+`medverify-daemon` checks candidate output for a trusted evaluation runner across PAS, CMS decision timeframes, NCCI, WISeR and state reviewer rules. It runs out of process with the signing key, serves `/v1/check` over loopback HTTP or a Unix socket, returns diagnostics within fixed information budgets, and stores a COSE-signed receipt for every verdict.
+
+```sh
+uv run --locked python scripts/prepare_eval.py layer1
+cargo run --locked --release -p medverify-daemon -- --config daemon.toml
+```
+
+[Configuration, API, diagnostic levels and evaluation catalogs](docs/LAYER1.md)
+
 ## Tests and benchmarks
 
 ```sh
@@ -89,7 +100,7 @@ python -m uv run --locked pytest -q
 
 The Rust benchmarks measure pair lookup, ten-line claim evaluation, and WISeR routing with PAS validation. The scale benchmark runs PTP and MUE evaluation against a synthetic catalog with 4,506,527 PTP rows. [Workloads and measured results](BENCHMARKS.md)
 
-Open a pull request against `main` and wait for the applicable CI jobs to pass. Documentation-only changes run repository hygiene and secret scanning. Code changes also run Rust tests, Python tests, and [four Kani proofs](docs/VERIFICATION.md) covering code encoding, PTP modifier handling, MUE service-day totals, and WISeR tracking numbers. Changes to FHIR or payer policy, sandbox files, CI, build manifests, or lockfiles also run the sandbox and Inferno suites.
+Open a pull request against `main` and wait for the applicable CI jobs to pass. Documentation-only changes run repository hygiene and secret scanning. Code changes also run Rust tests, Python tests, the daemon's Windows build and audit-storage tests, and [four Kani proofs](docs/VERIFICATION.md) covering code encoding, PTP modifier handling, MUE service-day totals, and WISeR tracking numbers. Changes to FHIR or payer policy, sandbox files, CI, build manifests, or lockfiles also run the sandbox and Inferno suites.
 
 Before tagging a release, use **Actions → CI → Run workflow** on `main`. Confirm that the run tested the commit you intend to tag and that all jobs passed.
 

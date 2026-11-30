@@ -274,6 +274,19 @@ impl Timeline<'_> {
         event: Option<CommunicatedAction>,
     ) -> Result<Timeliness, TimingError> {
         let kind = item.service_kind(classify);
+        self.assess_classified_item(item, determined, kind, event)
+    }
+
+    /// [`Timeline::assess_determined_item`] for an item whose kind the caller has already
+    /// resolved, such as an evaluation-mode [`super::ServiceClassification::Kind`]. The same
+    /// scope, priority and clock rules apply.
+    pub fn assess_classified_item(
+        self,
+        item: RequestItem<'_>,
+        determined: Option<Priority>,
+        kind: Option<ServiceKind>,
+        event: Option<CommunicatedAction>,
+    ) -> Result<Timeliness, TimingError> {
         // Items the deadline rule excludes keep their exclusion; there is no clock to check.
         let scope = self.payer.timing_scope(self.received.date(), kind)?;
         if scope != TimingScope::Applies {
@@ -593,5 +606,207 @@ impl ReviewerEvidence {
                     }
                 },
             }
+    }
+}
+
+pub(crate) const SERVICE_KINDS_TOML: &str =
+    include_str!("../../../../policy/cms_service_kinds.toml");
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindRow {
+    system: String,
+    from: String,
+    through: String,
+    kind: ServiceKind,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct KindTable {
+    kind: Vec<KindRow>,
+}
+
+/// Public classification of non-drug code systems for the decision timeframe rule. The
+/// verifier uses this table, never a classification supplied with the request.
+#[derive(Clone, Debug)]
+pub struct ServiceKinds {
+    rows: Vec<KindRange>,
+}
+
+#[derive(Debug)]
+pub enum ServiceKindsError {
+    Toml(toml::de::Error),
+    InvalidRange,
+}
+
+impl std::fmt::Display for ServiceKindsError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Toml(error) => error.fmt(f),
+            Self::InvalidRange => f.write_str("invalid service classification range"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceKindsError {}
+
+/// A table bound or a code split into its alphabetic prefix (the leading run of non-digits)
+/// and its decimal suffix. Only upper-case letters and digits are accepted, and the suffix must
+/// be all digits, so `Y90A0` or `Y911Z` never fall inside a range of decimal codes.
+fn decimal_code(value: &str) -> Option<(&str, &str)> {
+    let split = value.bytes().position(|byte| byte.is_ascii_digit())?;
+    let (prefix, digits) = value.split_at(split);
+    (prefix.bytes().all(|byte| byte.is_ascii_uppercase())
+        && digits.bytes().all(|byte| byte.is_ascii_digit())
+        && digits.len() <= 18)
+        .then_some((prefix, digits))
+}
+
+/// One validated row: codes `<prefix><digits>` whose suffix has exactly `width` digits and lies
+/// numerically within `low..=high`.
+#[derive(Clone, Debug)]
+struct KindRange {
+    system: String,
+    prefix: String,
+    width: usize,
+    low: u64,
+    high: u64,
+    kind: ServiceKind,
+}
+
+impl KindRange {
+    fn new(row: KindRow) -> Option<Self> {
+        let (prefix, from) = decimal_code(&row.from)?;
+        let (through_prefix, through) = decimal_code(&row.through)?;
+        let (low, high) = (from.parse().ok()?, through.parse().ok()?);
+        (!row.system.trim().is_empty()
+            && prefix == through_prefix
+            && from.len() == through.len()
+            && low <= high)
+            .then(|| Self {
+                prefix: prefix.to_owned(),
+                width: from.len(),
+                low,
+                high,
+                kind: row.kind,
+                system: row.system,
+            })
+    }
+
+    fn contains(&self, system: &str, code: &str) -> bool {
+        self.system == system
+            && decimal_code(code).is_some_and(|(prefix, digits)| {
+                prefix == self.prefix
+                    && digits.len() == self.width
+                    && digits
+                        .parse::<u64>()
+                        .is_ok_and(|value| (self.low..=self.high).contains(&value))
+            })
+    }
+}
+
+impl ServiceKinds {
+    pub fn bundled() -> Self {
+        Self::from_toml(SERVICE_KINDS_TOML).expect("bundled service classification")
+    }
+
+    /// Each row names an inclusive range of codes sharing one alphabetic prefix and a decimal
+    /// suffix of one fixed width, such as `Y9001` through `Y9120`. Any other row is refused.
+    pub fn from_toml(input: &str) -> Result<Self, ServiceKindsError> {
+        let table: KindTable = toml::from_str(input).map_err(ServiceKindsError::Toml)?;
+        let rows = table
+            .kind
+            .into_iter()
+            .map(KindRange::new)
+            .collect::<Option<Vec<_>>>()
+            .ok_or(ServiceKindsError::InvalidRange)?;
+        Ok(Self { rows })
+    }
+
+    /// The kind of `code` in `system`, or `None` when no row, or rows of both kinds, match.
+    /// Codes are compared by prefix, suffix width and numeric value, never as strings.
+    pub fn classify(&self, system: &str, code: &str) -> Option<ServiceKind> {
+        let mut found = None;
+        for row in self.rows.iter().filter(|row| row.contains(system, code)) {
+            if found.replace(row.kind).is_some_and(|kind| kind != row.kind) {
+                return None;
+            }
+        }
+        found
+    }
+}
+
+#[cfg(test)]
+mod service_kind_tests {
+    use super::*;
+
+    #[test]
+    fn bundled_table_classifies_only_the_synthetic_range() {
+        let kinds = ServiceKinds::bundled();
+        let system = "https://example.test/synthetic-procedures";
+        assert_eq!(kinds.classify(system, "Y9010"), Some(ServiceKind::Medical));
+        assert_eq!(kinds.classify(system, "Y9120"), Some(ServiceKind::Medical));
+        for code in ["Y9121", "Y900", "y9010", "Y90100"] {
+            assert_eq!(kinds.classify(system, code), None, "{code}");
+        }
+        assert_eq!(
+            kinds.classify("http://www.ama-assn.org/go/cpt", "Y9010"),
+            None
+        );
+        let both = ServiceKinds::from_toml(
+            "[[kind]]\nsystem = \"s\"\nfrom = \"A1\"\nthrough = \"A9\"\nkind = \"medical\"\n\
+             [[kind]]\nsystem = \"s\"\nfrom = \"A5\"\nthrough = \"A5\"\nkind = \"drug\"\n",
+        )
+        .unwrap();
+        assert_eq!(both.classify("s", "A5"), None);
+        assert_eq!(both.classify("s", "A4"), Some(ServiceKind::Medical));
+        assert!(ServiceKinds::from_toml(
+            "[[kind]]\nsystem = \"s\"\nfrom = \"B\"\nthrough = \"A\"\nkind = \"drug\"\n"
+        )
+        .is_err());
+    }
+
+    /// Regression: string comparison placed `Y90A0` and `Y911Z` between `Y9001` and `Y9120`,
+    /// so fabricated codes were classified medical.
+    #[test]
+    fn codes_are_compared_numerically_not_as_strings() {
+        let kinds = ServiceKinds::bundled();
+        let system = "https://example.test/synthetic-procedures";
+        for code in [
+            "Y90A0", "Y911Z", "Y9A00", "Y900A", "YY001", "Y-001", "Y9001 ", "9001", "Y9000",
+        ] {
+            assert_eq!(kinds.classify(system, code), None, "{code}");
+        }
+        for code in ["Y9001", "Y9099", "Y9100", "Y9120"] {
+            assert_eq!(
+                kinds.classify(system, code),
+                Some(ServiceKind::Medical),
+                "{code}"
+            );
+        }
+        let row = |from: &str, through: &str| {
+            ServiceKinds::from_toml(&format!(
+                "[[kind]]\nsystem = \"s\"\nfrom = \"{from}\"\nthrough = \"{through}\"\nkind = \"medical\"\n"
+            ))
+        };
+        // Only a shared alphabetic prefix with fixed-width decimal bounds forms a range.
+        for (from, through) in [
+            ("A1B", "A9B"),
+            ("A10", "B10"),
+            ("A1", "A10"),
+            ("A9", "A1"),
+            ("A", "A"),
+            ("a1", "a9"),
+            ("1A", "9A"),
+            ("A0000000000000000001", "A0000000000000000009"),
+        ] {
+            assert!(row(from, through).is_err(), "{from}..{through}");
+        }
+        let numeric = row("00100", "00199").unwrap();
+        assert_eq!(numeric.classify("s", "00150"), Some(ServiceKind::Medical));
+        for code in ["0015A", "150", "000150", "00200"] {
+            assert_eq!(numeric.classify("s", code), None, "{code}");
+        }
     }
 }
