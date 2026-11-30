@@ -84,6 +84,11 @@ class Policy:
         period: wi.AssessmentPeriod,
         requests: list[wi.PriorRequest] | tuple[wi.PriorRequest, ...],
     ) -> bool: ...
+    def line_decisions(
+        self,
+        decided: str,
+        lines: list[wi.DecisionLine] | tuple[wi.DecisionLine, ...],
+    ) -> wi.LineDecisions: ...
     def associated_denials(
         self,
         lines: list[wi.AdjudicatedLine] | tuple[wi.AdjudicatedLine, ...],

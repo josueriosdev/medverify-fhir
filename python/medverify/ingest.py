@@ -14,6 +14,9 @@ HOST = "ftp.cdc.gov"
 ARCHIVE_PATH = "/pub/Health_Statistics/NCHS/Publications/ICD10CM/2027/icd10cm-code-descriptions-2027.zip"
 CODES_MEMBER = "icd10cm-code-descriptions-2027/icd10cm-codes-2027.txt"
 SHA256 = "93e3ad6004badf470c55bfe679b748ae88fd9b2b421851e409eec382c7713b9a"
+# SHA-256 of the billable-code member in the archive above. The archive digest already pins it;
+# this lets a cached copy be checked offline.
+CODES_SHA256 = "3c0583a38ee0e848f7dc0ac8ce88e8f001bbba8c6385ed825d44d46f6e5297c9"
 CODE_COUNT = 74_879
 CODE = re.compile(rb"[A-Z][A-Z0-9]{2,6}")
 

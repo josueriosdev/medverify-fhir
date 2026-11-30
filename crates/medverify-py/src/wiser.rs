@@ -85,6 +85,7 @@ struct Service {
     #[serde(default)]
     same_claim_codes: Vec<String>,
     individual_npi: Option<String>,
+    claim_npis: Option<core::ClaimNpis>,
     exemption: Option<Exemption>,
 }
 
@@ -112,6 +113,7 @@ impl Service {
                 diagnoses: &diagnoses,
                 same_claim_codes: &same_claim_codes,
                 individual_npi: self.individual_npi.as_deref().map(npi).transpose()?,
+                claim_npis: self.claim_npis,
                 exemption: self
                     .exemption
                     .as_ref()
@@ -211,6 +213,22 @@ impl Policy {
                 .collect::<PyResult<Vec<_>>>()?;
             Ok(self.0.gold_card_eligible(individual_npi, period, &requests))
         })
+    }
+
+    /// Line outcomes of one decision, with the associated-line cascade applied.
+    fn line_decisions<'py>(
+        &self,
+        py: Python<'py>,
+        decided: &str,
+        lines: &Bound<'_, PyAny>,
+    ) -> PyResult<Bound<'py, PyAny>> {
+        let decided = date(decided)?;
+        let lines: Vec<core::DecisionLine> = extract(lines, "WISeR decision lines")?;
+        let result = self
+            .0
+            .line_decisions(decided, &lines)
+            .map_err(|error| PyValueError::new_err(error.to_string()))?;
+        output(py, result)
     }
 
     fn associated_denials(&self, py: Python<'_>, lines: &Bound<'_, PyAny>) -> PyResult<Vec<u32>> {

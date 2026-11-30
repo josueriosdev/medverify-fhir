@@ -21,6 +21,7 @@ fn service(value: &str) -> Service<'static> {
         diagnoses: &["G40.919", "N39.41", "G47.33"],
         same_claim_codes: &[],
         individual_npi: Npi::new("1000000001"),
+        claim_npis: None,
         exemption: None,
     }
 }
@@ -812,4 +813,186 @@ fn diagnosis_matching_ignores_dots_and_case() {
         ..dotted
     };
     assert_eq!(blank.route(&service, Stage::Claim(None)), Route::OutOfScope);
+}
+
+fn line(sequence: u32, value: &str, decision: PriorDecision) -> DecisionLine {
+    DecisionLine {
+        sequence,
+        code: code(value),
+        decision,
+    }
+}
+
+#[test]
+fn partial_affirmation_starts_april_1_2026_and_cascades_to_associated_lines() {
+    use PriorDecision::{NonAffirmation as No, ProvisionalAffirmation as Yes};
+    let policy = Policy::washington_synthetic();
+    let before = date!(2026 - 03 - 31);
+    let on = date!(2026 - 04 - 01);
+    assert_eq!(PARTIAL_AFFIRMATION_START, on);
+
+    // The ESI primary (Y9010) is affirmed and its guidance line (Y9016) is not: partial.
+    let mixed = [line(1, "Y9010", Yes), line(2, "Y9016", No)];
+    assert_eq!(
+        policy.line_decisions(on, &mixed),
+        Ok(LineDecisions {
+            decision: RequestDecision::PartialAffirmation,
+            affirmed: vec![1],
+            non_affirmed: vec![2],
+            cascaded: vec![],
+        })
+    );
+    assert_eq!(
+        policy.line_decisions(before, &mixed),
+        Err(DecisionError::PartialBeforeEffectiveDate)
+    );
+
+    // A non-affirmed primary takes its affirmed associated line with it, on either side of
+    // the boundary, because the request is then non-affirmed as a whole.
+    let primary_denied = [line(4, "Y9016", Yes), line(3, "Y9010", No)];
+    for decided in [before, on] {
+        assert_eq!(
+            policy.line_decisions(decided, &primary_denied),
+            Ok(LineDecisions {
+                decision: RequestDecision::NonAffirmation,
+                affirmed: vec![],
+                non_affirmed: vec![3, 4],
+                cascaded: vec![4],
+            })
+        );
+    }
+
+    // An unrelated affirmed line survives the cascade, so the result is partial.
+    let with_unrelated = [
+        line(1, "Y9010", No),
+        line(2, "Y9016", Yes),
+        line(3, "Y9001", Yes),
+    ];
+    assert_eq!(
+        policy.line_decisions(on, &with_unrelated),
+        Ok(LineDecisions {
+            decision: RequestDecision::PartialAffirmation,
+            affirmed: vec![3],
+            non_affirmed: vec![1, 2],
+            cascaded: vec![2],
+        })
+    );
+    assert_eq!(
+        policy.line_decisions(before, &with_unrelated),
+        Err(DecisionError::PartialBeforeEffectiveDate)
+    );
+    // Y9017 is associated with Y9011, not with Y9010, so it does not cascade here.
+    let other_primary = [line(1, "Y9010", No), line(2, "Y9017", Yes)];
+    assert_eq!(
+        policy.line_decisions(on, &other_primary).unwrap().cascaded,
+        Vec::<u32>::new()
+    );
+
+    let affirmed = [line(1, "Y9011", Yes), line(2, "Y9017", Yes)];
+    assert_eq!(
+        policy.line_decisions(before, &affirmed).unwrap().decision,
+        RequestDecision::ProvisionalAffirmation
+    );
+    assert_eq!(policy.line_decisions(on, &[]), Err(DecisionError::NoLines));
+    assert_eq!(
+        policy.line_decisions(on, &[line(1, "Y9011", Yes), line(1, "Y9017", No)]),
+        Err(DecisionError::DuplicateSequence)
+    );
+}
+
+#[test]
+fn exemption_requires_the_individual_in_the_claim_field_for_the_site() {
+    let policy = Policy::washington_synthetic();
+    let npi = Npi::new("1000000001").unwrap();
+    let other = Npi::new("1000000002").unwrap();
+    let notice = Exemption {
+        npi,
+        issuer: "Virtix Health",
+        notice_id: "synthetic-1",
+        effective: date!(2026 - 07 - 06),
+        through: date!(2027 - 07 - 05),
+    };
+    let category = Category::EpiduralSteroidInjection;
+    let route = |site: Site, roles: ClaimNpis, date| {
+        policy.route(
+            &Service {
+                site,
+                date,
+                facility_claim: matches!(site, Site::Asc | Site::HospitalOutpatient),
+                individual_npi: None,
+                claim_npis: Some(roles),
+                exemption: Some(notice),
+                ..service("Y9010")
+            },
+            Stage::Claim(None),
+        )
+    };
+    let in_field = |field: &str, value: Npi| {
+        let mut roles = ClaimNpis {
+            rendering: Some(other),
+            referring: Some(other),
+            ordering: Some(other),
+            operating: Some(other),
+        };
+        *match field {
+            "rendering" => &mut roles.rendering,
+            "referring" => &mut roles.referring,
+            "ordering" => &mut roles.ordering,
+            _ => &mut roles.operating,
+        } = Some(value);
+        roles
+    };
+    let on = date!(2026 - 07 - 06);
+    let day_before = date!(2026 - 07 - 05);
+    for (site, fields) in [
+        (Site::Office, &["rendering"][..]),
+        (Site::Home, &["rendering"][..]),
+        (Site::Asc, &["referring", "ordering"][..]),
+        (Site::HospitalOutpatient, &["operating"][..]),
+    ] {
+        for field in ["rendering", "referring", "ordering", "operating"] {
+            let roles = in_field(field, npi);
+            let expected = if fields.contains(&field) {
+                Route::Exempt(category)
+            } else {
+                Route::PrePaymentReview(category)
+            };
+            assert_eq!(route(site, roles, on), expected, "{site:?} {field}");
+            // The day before the notice takes effect the field does not matter.
+            assert_eq!(
+                route(site, roles, day_before),
+                Route::PrePaymentReview(category),
+                "{site:?} {field}"
+            );
+        }
+    }
+
+    // A conflicting individual NPI defeats an otherwise matching claim role.
+    let conflicting = Service {
+        individual_npi: Some(other),
+        claim_npis: Some(in_field("rendering", npi)),
+        exemption: Some(notice),
+        ..service("Y9010")
+    };
+    assert_eq!(
+        policy.route(&conflicting, Stage::Claim(None)),
+        Route::PrePaymentReview(category)
+    );
+    let agreeing = Service {
+        individual_npi: Some(npi),
+        ..conflicting
+    };
+    assert_eq!(
+        policy.route(&agreeing, Stage::Claim(None)),
+        Route::Exempt(category)
+    );
+}
+
+#[test]
+fn gold_card_percentages_are_unchanged() {
+    let policy = Policy::washington_synthetic();
+    let first = policy.gold_card_rule(date!(2026 - 01 - 05)).unwrap();
+    let second = policy.gold_card_rule(date!(2027 - 01 - 01)).unwrap();
+    assert_eq!((first.percent, first.minimum_requests), (80, 10));
+    assert_eq!((second.percent, second.minimum_requests), (90, 10));
 }

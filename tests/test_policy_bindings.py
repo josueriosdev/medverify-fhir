@@ -1034,3 +1034,55 @@ def test_pas_response_and_notification_get_the_request_structure_checks():
         status["parameter"][3]["valueCodeableConcept"]["coding"] = error
         with pytest.raises(ValueError, match=r'^Profile\("CodeableConcept.coding"\)$'):
             fhir_pas.validate_notification(json.dumps(heartbeat), "Subscription/notify")
+
+
+def test_wiser_partial_affirmation_cascade_and_claim_roles_match_rust():
+    policy = wiser.Policy.washington_synthetic()
+    lines = [
+        {"sequence": 1, "code": "Y9010", "decision": "non_affirmation"},
+        {"sequence": 2, "code": "Y9016", "decision": "provisional_affirmation"},
+        {"sequence": 3, "code": "Y9001", "decision": "provisional_affirmation"},
+    ]
+    assert policy.line_decisions("2026-04-01", lines) == {
+        "decision": "partial_affirmation",
+        "affirmed": [3],
+        "non_affirmed": [1, 2],
+        "cascaded": [2],
+    }
+    with pytest.raises(ValueError, match="before 2026-04-01"):
+        policy.line_decisions("2026-03-31", lines)
+    with pytest.raises(ValueError, match="at least one line"):
+        policy.line_decisions("2026-04-01", [])
+
+    notice = {
+        "npi": "1000000001",
+        "issuer": "Virtix Health",
+        "notice_id": "synthetic-1",
+        "effective": "2026-07-06",
+        "through": "2027-07-05",
+    }
+    service = {
+        "state": "WA",
+        "plan": "original_medicare",
+        "site": "office",
+        "date": "2026-07-06",
+        "code": "Y9010",
+        "exemption": notice,
+    }
+    claim = {"claim": None}
+    rendering = service | {"claim_npis": {"rendering": "1000000001"}}
+    referring = service | {"claim_npis": {"referring": "1000000001"}}
+    assert policy.route(rendering, claim)["kind"] == "exempt"
+    assert policy.route(referring, claim)["kind"] == "pre_payment_review"
+    asc = referring | {"site": "asc", "facility_claim": True}
+    assert policy.route(asc, claim)["kind"] == "exempt"
+    hospital = service | {
+        "site": "hospital_outpatient",
+        "facility_claim": True,
+        "claim_npis": {"operating": "1000000001", "rendering": "1000000002"},
+    }
+    assert policy.route(hospital, claim)["kind"] == "exempt"
+    # Without claim roles the earlier individual NPI behavior is unchanged.
+    assert policy.route(service | {"individual_npi": "1000000001"}, claim)["kind"] == "exempt"
+    with pytest.raises(ValueError):
+        policy.route(service | {"claim_npis": {"rendering": "123"}}, claim)

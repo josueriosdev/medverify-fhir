@@ -1,4 +1,8 @@
-//! Signed NCCI evaluation receipts. The operator retains a separate secret for each receipt.
+//! Signed evaluation receipts. The operator retains a separate secret for each receipt.
+//! Version 1 is a JSON envelope for NCCI evaluations; version 2 ([`eval`]) is a COSE_Sign1
+//! envelope for all-domain evaluation runs.
+
+pub mod eval;
 
 use crate::claim::ClaimLine;
 use crate::fhir_pas::{parse_json, REVIEWER_POLICY_TOML};
@@ -44,6 +48,10 @@ pub enum ReceiptError {
     Evaluation,
     Random,
     Encoding,
+    /// The protected header does not hold exactly the Ed25519 algorithm identifier -19.
+    UnsupportedAlgorithm,
+    /// A header label appears in both headers, or `alg` appears outside the protected header.
+    HeaderConflict,
 }
 
 impl fmt::Display for ReceiptError {
@@ -56,6 +64,8 @@ impl fmt::Display for ReceiptError {
             Self::Evaluation => "claim evaluation failed",
             Self::Random => "could not generate receipt nonce",
             Self::Encoding => "could not encode receipt data",
+            Self::UnsupportedAlgorithm => "receipt algorithm must be protected Ed25519 (-19)",
+            Self::HeaderConflict => "receipt headers conflict",
         })
     }
 }
