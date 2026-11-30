@@ -4,7 +4,7 @@ use std::fmt;
 use std::num::NonZeroU64;
 use time::Date;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct ProcedureCode(pub(crate) u32);
 
 impl ProcedureCode {
@@ -17,7 +17,7 @@ impl ProcedureCode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct ServiceDate(pub(crate) u16);
 
 impl ServiceDate {
@@ -31,14 +31,14 @@ impl ServiceDate {
 }
 
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub enum Setting {
     Practitioner = 1,
     HospitalOutpatient = 2,
     DmeSupplier = 4,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct ServiceDay<'a> {
     pub beneficiary: &'a str,
     pub billing_provider: &'a str,
@@ -46,13 +46,13 @@ pub struct ServiceDay<'a> {
     pub setting: Setting,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub enum ServiceKind {
     EvaluationAndManagement,
     Other,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Serialize)]
 pub struct Modifier(pub(crate) [u8; 2]);
 
 impl Modifier {
@@ -70,7 +70,7 @@ impl Modifier {
 }
 
 /// Clinical or coding facts verified by the caller for a specific line pair.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub enum EvidenceBasis {
     AnatomicSite,
     UnrelatedPostoperativeEm,
@@ -87,16 +87,20 @@ pub enum EvidenceBasis {
     NonOverlappingService,
     /// A documented distinct service where policy permits a generic modifier.
     DistinctService,
+    /// A repeat of the same procedure by the same practitioner on the same day (modifier 76).
+    RepeatProcedureSamePractitioner,
+    /// A repeat of the same procedure by a different practitioner on the same day (modifier 77).
+    RepeatProcedureOtherPractitioner,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ModifierEvidence {
     pub related_line_id: u64,
     pub modifier: Modifier,
     pub basis: EvidenceBasis,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
 pub struct ClaimLine<'a> {
     /// Unique within the service-day group, including when evaluating multiple claims.
     pub id: u64,
@@ -108,6 +112,21 @@ pub struct ClaimLine<'a> {
     /// Include documented applicable modifiers here even if they were omitted from the bill.
     pub modifier_evidence: &'a [ModifierEvidence],
     pub abn_liability_shift_attempted: bool,
+    /// Opaque identifier of the claim that carries the line; `None` when claim boundaries are unknown.
+    pub claim_id: Option<&'a str>,
+}
+
+/// Whether a modifier may be reported on this kind of service. PTP bypass and MUE repeat
+/// reporting both use this one rule: `59` never describes an E/M service, and `24`, `25`, `27`
+/// and `57` describe only E/M services.
+pub(crate) fn fits_service(modifier: Modifier, line: &ClaimLine<'_>) -> bool {
+    let em = line.service_kind == ServiceKind::EvaluationAndManagement;
+    match &modifier.0 {
+        b"24" | b"25" | b"57" => em,
+        b"27" => em && line.service_day.setting == Setting::HospitalOutpatient,
+        b"59" => !em,
+        _ => true,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
