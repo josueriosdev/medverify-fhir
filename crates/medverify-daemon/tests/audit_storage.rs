@@ -408,6 +408,22 @@ mod windows {
             .to_string()
     }
 
+    /// This account as SDDL prints it: a well-known account SID appears as its alias (the
+    /// built-in Administrator, RID 500, which runs hosted CI, prints as `LA`).
+    fn me_as_printed() -> String {
+        let sd: LocalBox<SecurityDescriptor> = format!("O:{}", me()).parse().unwrap();
+        let sddl =
+            windows_permissions::wrappers::ConvertSecurityDescriptorToStringSecurityDescriptor(
+                &sd,
+                windows_permissions::constants::SecurityInformation::Owner,
+            )
+            .unwrap();
+        sddl.to_string_lossy()
+            .strip_prefix("O:")
+            .unwrap()
+            .to_owned()
+    }
+
     fn sddl_of(path: &Path) -> String {
         let output = Command::new("powershell")
             .args(["-NoProfile", "-Command"])
@@ -546,7 +562,7 @@ mod windows {
     #[test]
     fn a_new_root_is_private_from_creation_and_unsafe_roots_are_refused_unchanged() {
         let base = base();
-        let me = me();
+        let me = me_as_printed();
         let root = base.path().join("created");
         prepare_root(&root).unwrap();
         let (protected, created) = dacl_of(&root);
