@@ -4,3 +4,5 @@ policy/*.toml text eol=lf
 # Byte-exact inputs for the cms-tsv tests; the tests add CRLF variants themselves.
 crates/medverify-core/tests/fixtures/cms_tsv/** text eol=lf
 tests/fixtures/receipts/** text eol=lf
+# Catalogs, labels and manifests are hashed byte for byte, so every checkout must match.
+data/** text eol=lf

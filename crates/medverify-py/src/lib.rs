@@ -8,7 +8,8 @@ use findings::Findings;
 use line::{ClaimLine, ModifierEvidence};
 use medverify_core::claim::EvaluationError;
 use medverify_core::index::{MmapMueIndex, MmapPtpIndex};
-use medverify_core::receipt::{Receipt, MAX_PUBLIC_KEY_BYTES, MAX_RECEIPT_BYTES};
+use medverify_core::receipt::eval::{verify_any, MAX_EVAL_RECEIPT_BYTES};
+use medverify_core::receipt::MAX_PUBLIC_KEY_BYTES;
 use medverify_core::{mue, ncci};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
@@ -193,11 +194,12 @@ fn read_bounded(path: &Path, limit: usize) -> io::Result<Vec<u8>> {
 #[pyfunction]
 fn _verify_receipt(py: Python<'_>, file: PathBuf, public_key: PathBuf) -> PyResult<()> {
     py.detach(|| {
-        let document = read_bounded(&file, MAX_RECEIPT_BYTES)
+        let document = read_bounded(&file, MAX_EVAL_RECEIPT_BYTES)
             .map_err(|_| PyValueError::new_err("could not read receipt file"))?;
         let key = read_bounded(&public_key, MAX_PUBLIC_KEY_BYTES)
             .map_err(|_| PyValueError::new_err("could not read public key file"))?;
-        Receipt::verify_json(&document, &key)
+        // A version 1 JSON document is still limited to its own maximum by its reader.
+        verify_any(&document, &key)
             .map(|_| ())
             .map_err(|error| PyValueError::new_err(error.to_string()))
     })

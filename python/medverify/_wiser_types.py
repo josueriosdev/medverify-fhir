@@ -48,6 +48,13 @@ class Exemption(TypedDict):
     through: str
 
 
+class ClaimNpis(TypedDict, total=False):
+    rendering: str | None
+    referring: str | None
+    ordering: str | None
+    operating: str | None
+
+
 class Service(TypedDict):
     state: str
     plan: Literal["original_medicare", "railroad_medicare", "other"]
@@ -62,6 +69,7 @@ class Service(TypedDict):
     diagnoses: NotRequired[list[str] | tuple[str, ...]]
     same_claim_codes: NotRequired[list[str] | tuple[str, ...]]
     individual_npi: NotRequired[str | None]
+    claim_npis: NotRequired[ClaimNpis | None]
     exemption: NotRequired[Exemption | None]
 
 
@@ -93,6 +101,24 @@ class Route(TypedDict):
     ]
     category: Category | None
     decision: _PriorDecision | None
+
+
+RequestDecision = Literal[
+    "provisional_affirmation", "non_affirmation", "partial_affirmation"
+]
+
+
+class DecisionLine(TypedDict):
+    sequence: int
+    code: str
+    decision: _PriorDecision
+
+
+class LineDecisions(TypedDict):
+    decision: RequestDecision
+    affirmed: list[int]
+    non_affirmed: list[int]
+    cascaded: list[int]
 
 
 class AdjudicatedLine(TypedDict):

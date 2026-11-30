@@ -1,0 +1,10 @@
+# Public service classification for the CMS prior authorization decision timeframes
+# (CMS-0057-F), which exclude drugs. NDC and RxNorm codings are drugs without a table entry.
+# Rows classify inclusive ranges of equal-length codes in one code system. A code matched by
+# rows of different kinds is unclassified. Candidates never supply their own classification.
+
+[[kind]]
+system = "https://example.test/synthetic-procedures"
+from = "Y9001"
+through = "Y9120"
+kind = "medical"

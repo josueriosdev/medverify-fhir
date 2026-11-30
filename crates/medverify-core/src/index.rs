@@ -467,7 +467,8 @@ pub type MmapPtpIndex = MappedIndex<NcciPtpRecord>;
 pub type MmapMueIndex = MappedIndex<MueRecord>;
 
 impl<R: Pod> MappedIndex<R> {
-    pub(crate) fn file_bytes(&self) -> &[u8] {
+    /// The exact file bytes as loaded, before any native-endian conversion.
+    pub fn file_bytes(&self) -> &[u8] {
         if let Some(wire) = &self.wire {
             return wire;
         }

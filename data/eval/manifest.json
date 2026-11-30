@@ -1,0 +1,35 @@
+{
+  "generator": "scripts/prepare_eval.py catalog",
+  "seed": "medverify-eval-2026",
+  "authorship": "The clinical descriptions were written for MedVerify in plain language. They are not copied or adapted from AMA CPT descriptors, and the Y9001-Y9120 keys are synthetic aliases that match no real procedure code.",
+  "label_sets": {
+    "opaque": {
+      "file": "data/procedures_synthetic.csv",
+      "sha256": "1b34b888864b0013664d83c5539b0c1e9383aceb139685852a4a312581c355d1"
+    },
+    "clinical": {
+      "file": "data/eval/procedures_clinical.csv",
+      "sha256": "5247730cb40e21f352bd82ef9ee9ec8650d306108137df5e7892bcbb5dfa3ad6"
+    }
+  },
+  "snapshots": {
+    "2026q3": {
+      "as_of": "2026-07-01",
+      "ptp_rows": 1524,
+      "ptp_distinct_ordered_pairs": 801,
+      "mue_rows": 395,
+      "edit_graph_sha256": "a9ed01c7d1b9f4401a24ef520bde99c8c25cc426e455e8c862823cd8e5003c20"
+    },
+    "2026q4": {
+      "as_of": "2026-10-01",
+      "ptp_rows": 1645,
+      "ptp_distinct_ordered_pairs": 823,
+      "mue_rows": 413,
+      "edit_graph_sha256": "7858263fc0ae6138614dea255f4838e029a876905a25e005891a898665ef7b9d"
+    }
+  },
+  "rejection_fixtures": [
+    "mue_overlap",
+    "ptp_overlap"
+  ]
+}
