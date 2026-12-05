@@ -648,7 +648,10 @@ impl Daemon {
             }
             #[cfg(unix)]
             Listen::Unix(path) => {
+                use crate::audit::{unix, unix_refusal};
                 use std::os::unix::fs::PermissionsExt;
+                unix::check(path.parent().unwrap_or(path), unix::Kind::Directory)
+                    .map_err(|error| unix_refusal(error, "the socket directory"))?;
                 remove_stale_socket(path)?;
                 let listener = std::os::unix::net::UnixListener::bind(path)?;
                 fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;

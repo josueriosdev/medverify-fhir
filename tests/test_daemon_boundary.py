@@ -875,6 +875,19 @@ def test_configuration_refuses_unsafe_settings(
     assert message in result.stderr and keys.seed not in result.stderr
 
 
+@pytest.mark.skipif(os.name == "nt", reason="Unix sockets")
+def test_a_unix_socket_needs_a_private_directory(workdir: Path, binary: Path, layer1: Path) -> None:
+    keys = Secrets()
+    shared = workdir / "socket"
+    shared.mkdir()
+    shared.chmod(0o755)
+    config = write_config(workdir, layer1, keys, listen=f"unix:{shared / 'layer1.sock'}")
+    result = run_once(binary, config, keys)
+    assert result.returncode == 1, result.stdout
+    assert "the socket directory must not be accessible to group or others" in result.stderr
+    assert not (shared / "layer1.sock").exists()
+
+
 def test_key_files_are_refused_where_their_access_cannot_be_checked(workdir: Path, binary: Path, layer1: Path) -> None:
     keys = Secrets()
     config = write_config(workdir, layer1, keys)
