@@ -774,6 +774,11 @@ def test_unreadable_candidates_fail_and_bad_requests_get_no_verdict(daemon: tupl
     ]:
         status, raw = client.raw(method, path, payload, headers)
         assert (status, json.loads(raw)) == (expected[0], {"api": API, "verdict": "error", "error": expected[1]})
+    request = json.dumps(body(passing_candidate(), "run-input", "charset", passing_observed())).encode()
+    for kind, expected in (("application/jsonx", 400), ("application/json; charset=utf-8", 200)):
+        status, raw = client.raw("POST", "/v1/check", request, {"Content-Type": kind, "Authorization": f"Bearer {keys.token}"})
+        assert status == expected, (kind, raw)
+    assert json.loads(raw)["agent_view"]["verdict"] == "pass"
     for extra in ({"task_id": "t-1"}, {"chart": {}}, {"gold": []}):
         status, answer, _ = client.check(body(passing_candidate(), "run-input", "a3", passing_observed(), **extra))
         assert (status, answer["error"]) == (400, "bad_request")
