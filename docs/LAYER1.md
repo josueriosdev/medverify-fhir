@@ -54,7 +54,7 @@ The daemon serves up to 32 connections at once, one request each, and closes any
 }
 ```
 
-Any other top-level field is refused, as is a candidate entry that is not a domain. `run`, `attempt` and claim names are 1 to 64 letters, digits, `.`, `_` or `-`. `diagnostic_level` may lower the configured level but not raise it. FHIR documents travel as JSON text so that repeated properties are detected. Every number in a candidate must be exactly representable in RFC 8785 JSON (integers up to 2^53 - 1 in magnitude); a candidate with any other number is `input_invalid`.
+Any other top-level field is refused, as is a candidate entry that is not one of the `checks`. `run`, `attempt` and claim names are 1 to 64 letters, digits, `.`, `_` or `-`. `diagnostic_level` may lower the configured level but not raise it. FHIR documents travel as JSON text so that repeated properties are detected. Every number in a candidate must be exactly representable in RFC 8785 JSON (integers up to 2^53 - 1 in magnitude); a candidate with any other number is `input_invalid`.
 
 | Domain | Candidate fields | Checked with |
 |---|---|---|

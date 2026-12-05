@@ -760,7 +760,7 @@ def test_unreadable_candidates_fail_and_bad_requests_get_no_verdict(daemon: tupl
     candidate = passing_candidate()
     candidate["pas"]["request"] = candidate["pas"]["request"].replace('{"resourceType"', '{"resourceType": "Bundle", "resourceType"', 1)
     status, answer, _ = client.check(
-        body(candidate, "run-input", "a2", checks=["pas"], observed_request=candidate["pas"]["request"])
+        body({"pas": candidate["pas"]}, "run-input", "a2", checks=["pas"], observed_request=candidate["pas"]["request"])
     )
     assert answer["agent_view"] == {"verdict": "fail", "diagnostics": [{"code": "input_invalid", "locator": "document"}]}
 

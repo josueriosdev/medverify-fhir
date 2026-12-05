@@ -443,7 +443,10 @@ fn parse_check(body: &[u8], configured: Level) -> Result<Check, Failure> {
         .and_then(Value::as_object)
         .ok_or(Failure::BadRequest)?
         .clone();
-    if candidate.keys().any(|key| Domain::parse(key).is_none()) {
+    if candidate
+        .keys()
+        .any(|key| Domain::parse(key).is_none_or(|domain| !checks.contains(&domain)))
+    {
         return Err(Failure::BadRequest);
     }
     Ok(Check {
@@ -887,6 +890,8 @@ mod tests {
         assert_eq!(parse(&level).unwrap().level, Level::L0);
         let mut wrong = base.clone();
         wrong["candidate"] = json!({"gold": {}});
+        assert_eq!(parse(&wrong).err(), Some(Failure::BadRequest));
+        wrong["candidate"] = json!({"ncci": {}, "wiser": {}});
         assert_eq!(parse(&wrong).err(), Some(Failure::BadRequest));
         wrong = base.clone();
         wrong["checks"] = json!(["ncci", "ncci"]);
